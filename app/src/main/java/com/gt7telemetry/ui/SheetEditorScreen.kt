@@ -236,6 +236,19 @@ fun SheetEditorScreen(
 
                 // ---- Aero --------------------------------------------------
                 SheetCard("AERODYNAMICS") {
+                    // In a photo GT7 draws fixed downforce exactly like adjustable downforce,
+                    // so the driver answers this once per car.
+                    val dfSays = listOf(Axle.FRONT, Axle.REAR).map { d.gameSays(Gt7Setting.DOWNFORCE, it) }
+                    Text("Can this car adjust Downforce in GT7?", color = Palette.Ink, fontSize = 13.sp)
+                    Spacer(Modifier.height(4.dp))
+                    KindChips(listOf("Yes", "No — fixed"),
+                        when { dfSays.all { it == false } -> 1; dfSays.any { it == true } -> 0; else -> -1 }) { i ->
+                        val adjustable = i == 0
+                        update(d.copy(
+                            availability = d.availability + listOf(Axle.FRONT, Axle.REAR).associate { settingKey(Gt7Setting.DOWNFORCE, it) to adjustable },
+                            parts = d.parts.copy(frontAero = adjustable, rearWing = adjustable),
+                        ))
+                    }
                     val aeroFixed = Axle.entries.filter { it != Axle.NONE }.all { d.gameSays(Gt7Setting.DOWNFORCE, it) == false }
                     if (!aeroFixed) {
                         ToggleRow("Front downforce adjustable", d.parts.frontAero) {

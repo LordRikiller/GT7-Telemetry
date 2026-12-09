@@ -35,6 +35,7 @@ class SettingsRepository(private val context: Context) {
         val ENGINEER_KEY = stringPreferencesKey("engineer_api_key")
         val ENGINEER_MODEL = stringPreferencesKey("engineer_model")
         val SETUP_NOTES = stringPreferencesKey("setup_notes")
+        val DRIVER_FEEL = stringPreferencesKey("driver_feel")
         val TYRES = stringPreferencesKey("tyres_fitted")
     }
 
@@ -85,5 +86,9 @@ class SettingsRepository(private val context: Context) {
     suspend fun setEngineerApiKey(k: String) = context.dataStore.edit { it[Keys.ENGINEER_KEY] = k.trim() }
     suspend fun setEngineerModel(m: String) = context.dataStore.edit { it[Keys.ENGINEER_MODEL] = m.trim() }
     suspend fun setSetupNotes(n: String) = context.dataStore.edit { it[Keys.SETUP_NOTES] = n }
+
+    /** The driver's own words on how the car felt this session — the engineer's primary evidence. */
+    val driverFeel: Flow<String> = context.dataStore.data.map { it[Keys.DRIVER_FEEL] ?: "" }
+    suspend fun setDriverFeel(t: String) = context.dataStore.edit { it[Keys.DRIVER_FEEL] = t }
     suspend fun setTyres(t: String) = context.dataStore.edit { it[Keys.TYRES] = t }
 }

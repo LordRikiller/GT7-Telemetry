@@ -187,6 +187,24 @@ private fun StartView(
                 }
             }
 
+            // ---- How did it feel? ----------------------------------------
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Label("HOW DID IT FEEL?")
+                    val feel by viewModel.driverFeel.collectAsStateWithLifecycle()
+                    var draft by remember(feel) { mutableStateOf(feel) }
+                    androidx.compose.material3.OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it; viewModel.setDriverFeel(it) },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp),
+                        placeholder = { Text("e.g. pushes wide mid-corner in the slow lefts, rear steps out on the exit of the hairpin, nervous under braking into turn 1",
+                            fontSize = 13.sp, color = Palette.InkMute) },
+                    )
+                    Text("Your words go to the engineer as the main evidence; the telemetry is used to find and confirm each point.",
+                        color = Palette.InkMute, fontSize = 11.sp, lineHeight = 15.sp)
+                }
+            }
+
             // ---- Analyse --------------------------------------------------
             val needsKey = apiKey.isBlank()
             Box(
@@ -282,6 +300,8 @@ private fun ReportView(
                     Label(listOfNotNull(saved.carName, saved.trackName, saved.sessionLabel.takeIf { it.isNotBlank() },
                         whenText(saved.createdAtMs)).joinToString(" · ").uppercase())
                     Text(rep.summary.ifBlank { "No summary." }, color = Palette.Paint, fontSize = 16.sp, lineHeight = 23.sp)
+                    if (saved.driverFeel.isNotBlank()) Text("You said: “${saved.driverFeel.trim()}”",
+                        color = Palette.InkDim, fontSize = 12.sp, lineHeight = 17.sp)
                 }
             }
 

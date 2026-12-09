@@ -82,6 +82,9 @@ object Briefing {
           and Acceleration Sensitivity.
         - GT7 sends one surface temperature per tyre (no inner/middle/outer), so camber can't be
           judged from a temperature spread — judge it from balance and from front/rear grip.
+        - If the driver says how the car felt, treat it as primary evidence: address each complaint
+          directly in the summary or a change, and use the telemetry to locate and confirm it.
+          Where the data and the driver disagree, say so.
         - Laps flagged INCIDENT are spins, crashes or wall contact: ignore them for setup and use
           them only to say where the driver got caught out.
         - Tyre temperatures are surface temperatures from the stream; GT7 broadcasts neither tyre
@@ -123,6 +126,7 @@ object Briefing {
         measured: MeasuredSetup? = null,
         sheet: SetupSheet? = null,
         trackName: String? = null,
+        driverFeel: String = "",
     ): String = buildString {
         val clean = laps.filter { !isIncident(it) }
         val best = clean.minByOrNull { it.lapTimeS } ?: laps.lastOrNull()
@@ -146,6 +150,11 @@ object Briefing {
         appendLine("- Laps: ${laps.size} recorded, ${clean.size} clean, ${laps.size - clean.size} flagged INCIDENT")
         appendLine()
 
+        if (driverFeel.isNotBlank()) {
+            appendLine("# How the car felt — the driver's own words (primary evidence)")
+            appendLine(driverFeel.trim())
+            appendLine()
+        }
         appendLine("# Setup sheet")
         if (sheet != null) {
             append(sheet.toBriefingText())

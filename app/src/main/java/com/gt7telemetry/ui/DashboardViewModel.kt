@@ -99,6 +99,10 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         settings.engineerApiKey.stateIn(viewModelScope, SharingStarted.Eagerly, "")
     val engineerModel: StateFlow<String> =
         settings.engineerModel.stateIn(viewModelScope, SharingStarted.Eagerly, "")
+    val driverFeel: StateFlow<String> =
+        settings.driverFeel.stateIn(viewModelScope, SharingStarted.Eagerly, "")
+    fun setDriverFeel(t: String) = viewModelScope.launch { settings.setDriverFeel(t) }
+
     val setupNotes: StateFlow<String> =
         settings.setupNotes.stateIn(viewModelScope, SharingStarted.Eagerly, "")
     val tyres: StateFlow<String> =
@@ -193,7 +197,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     /** The session data the engineer reads (no instructions). */
     fun buildBriefing(laps: List<RecordedLap>): String {
         val c = context(laps)
-        return Briefing.build(laps, c.carName, setupNotes.value, c.measured, c.sheet, c.track)
+        return Briefing.build(laps, c.carName, setupNotes.value, c.measured, c.sheet, c.track, driverFeel.value)
     }
 
     /** Instructions + data in one message, for pasting into any chat AI. */
@@ -215,7 +219,8 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     fun askEngineer(laps: List<RecordedLap>, sessionLabel: String, onDone: () -> Unit = {}) {
         if (_engineerState.value is EngineerState.Working) return
         val ctx = context(laps)
-        val briefing = Briefing.build(laps, ctx.carName, setupNotes.value, ctx.measured, ctx.sheet, ctx.track)
+        val feel = driverFeel.value
+        val briefing = Briefing.build(laps, ctx.carName, setupNotes.value, ctx.measured, ctx.sheet, ctx.track, feel)
         val provider = engineerProvider.value
         val key = engineerApiKey.value
         val model = engineerModel.value.ifBlank { provider.defaultModel }
@@ -241,6 +246,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                         carName = ctx.carName ?: "Unknown car",
                         trackName = ctx.track,
                         sessionLabel = sessionLabel,
+                        driverFeel = feel,
                         model = model,
                         createdAtMs = System.currentTimeMillis(),
                     ))

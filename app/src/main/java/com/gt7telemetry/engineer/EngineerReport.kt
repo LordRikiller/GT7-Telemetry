@@ -119,6 +119,8 @@ data class SavedReport(
     val carName: String,
     val trackName: String? = null,
     val sessionLabel: String = "",
+    /** What the driver said about the feel when they pressed Analyse. */
+    val driverFeel: String = "",
     val model: String = "",
     val createdAtMs: Long = 0,
     /** Indexes into report.changes the driver has applied to the setup sheet. */
