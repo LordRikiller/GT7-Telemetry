@@ -15,8 +15,8 @@ android {
         targetSdk = 34
         // Version is baked in for local builds and overridden from a pushed
         // semver tag by the release workflow (VERSION_CODE / VERSION_NAME).
-        versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 1001
-        versionName = System.getenv("VERSION_NAME") ?: "0.10.1"
+        versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 1100
+        versionName = System.getenv("VERSION_NAME") ?: "0.11.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
