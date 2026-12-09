@@ -30,8 +30,21 @@ data class SetupSheet(
     val aero: Aero = Aero(),
     val power: Power = Power(),
     val brakes: Brakes = Brakes(),
+    val assists: Assists = Assists(),
+    /** Tyre compound fitted, front and rear (GT7 allows them to differ). */
+    val tyres: Tyres = Tyres(),
     val notes: String = "",
+    /**
+     * Per-car truth from GT7's own settings screen, keyed by [settingKey]:
+     * true = adjustable, false = shown greyed out / fixed. Absent = not seen yet.
+     */
+    val availability: Map<String, Boolean> = emptyMap(),
+    /** Legal range per setting on this car, when a photo showed it. */
+    val ranges: Map<String, Range> = emptyMap(),
 ) {
+    @Serializable
+    data class Range(val min: Double, val max: Double)
+
     @Serializable
     data class Parts(
         val suspension: SuspensionKind = SuspensionKind.STOCK,
@@ -43,7 +56,24 @@ data class SetupSheet(
         val ecuTuned: Boolean = false,
         val ballastFitted: Boolean = false,
         val forcedInduction: ForcedInduction = ForcedInduction.NONE,
+        /** Which wheels are driven — decides which LSD axle exists. Detected from telemetry. */
+        val drivetrain: Drivetrain = Drivetrain.UNKNOWN,
     )
+
+    enum class Drivetrain(val label: String) {
+        UNKNOWN("Not detected yet"),
+        RWD("Rear-wheel drive"),
+        FWD("Front-wheel drive"),
+        AWD("All-wheel drive"),
+        ;
+
+        /** Whether this axle has an LSD setting in GT7 (unknown = allow both). */
+        fun drives(axle: Axle): Boolean = when (this) {
+            UNKNOWN, AWD -> true
+            RWD -> axle != Axle.FRONT
+            FWD -> axle != Axle.REAR
+        }
+    }
 
     enum class SuspensionKind(val label: String) {
         STOCK("Stock"),
@@ -119,62 +149,89 @@ data class SetupSheet(
         val balance: Int? = null, // −5 (front) … +5 (rear)
     )
 
+    /** GT7's tyre compounds, as named on the Car Settings screen. */
+    enum class TyreCompound(val label: String, val code: String) {
+        COMFORT_HARD("Comfort: Hard", "CH"), COMFORT_MEDIUM("Comfort: Medium", "CM"), COMFORT_SOFT("Comfort: Soft", "CS"),
+        SPORTS_HARD("Sports: Hard", "SH"), SPORTS_MEDIUM("Sports: Medium", "SM"), SPORTS_SOFT("Sports: Soft", "SS"),
+        RACING_HARD("Racing: Hard", "RH"), RACING_MEDIUM("Racing: Medium", "RM"), RACING_SOFT("Racing: Soft", "RS"),
+        INTERMEDIATE("Intermediate", "IM"), HEAVY_WET("Heavy Wet", "W"), DIRT("Dirt", "D");
+
+        companion object {
+            fun byId(id: String?): TyreCompound? =
+                entries.firstOrNull { it.name.equals(id?.trim(), true) || it.code.equals(id?.trim(), true) }
+        }
+    }
+
+    @Serializable
+    data class Tyres(val front: TyreCompound? = null, val rear: TyreCompound? = null) {
+        val text: String? get() = when {
+            front == null && rear == null -> null
+            front == rear -> front!!.label
+            else -> "front ${front?.label ?: "unknown"} · rear ${rear?.label ?: "unknown"}"
+        }
+    }
+
+    @Serializable
+    data class Assists(
+        val tractionControl: Int? = null, // 0 (off) … 5
+    )
+
     /** True when any value on the sheet has been filled in. */
     val hasAnyValues: Boolean
         get() = suspension != Suspension() || transmission != Transmission() ||
             differential != Differential() || aero != Aero() || power != Power() ||
-            brakes != Brakes() || notes.isNotBlank() || parts != Parts()
+            brakes != Brakes() || assists != Assists() || tyres != Tyres() || notes.isNotBlank() || parts != Parts()
 
     // ---- Formatting for the race-engineer briefing --------------------------
 
+    /**
+     * The sheet as the engineer sees it, in GT7's own names with the ids the
+     * response schema uses. Three groups, so the model knows exactly which
+     * values it may quote as "current", which exist but are unknown, and
+     * which it must not touch because the part isn't fitted.
+     */
     fun toBriefingText(): String = buildString {
-        fun f(v: Double?) = v?.let { String.format(Locale.US, if (it % 1.0 == 0.0) "%.0f" else "%.2f", it) }
-        fun pair(label: String, a: Any?, b: Any?, unit: String = "") {
-            if (a != null || b != null) appendLine("  - $label: ${a ?: "—"} / ${b ?: "—"}$unit (F/R)")
-        }
         appendLine("Parts fitted: suspension ${parts.suspension.label} · transmission ${parts.transmission.label} · " +
-            "diff ${parts.differential.label} · forced induction ${parts.forcedInduction.label}" +
-            (if (parts.frontAero) " · front aero" else "") +
+            "differential ${parts.differential.label} · forced induction ${parts.forcedInduction.label}" +
+            (if (parts.frontAero) " · front downforce adjustable" else "") +
             (if (parts.rearWing) " · rear wing" else "") +
             (if (parts.brakeBalanceController) " · brake balance controller" else "") +
-            (if (parts.ecuTuned) " · ECU" else "") +
+            (if (parts.ecuTuned) " · ECU / power restrictor" else "") +
             (if (parts.ballastFitted) " · ballast" else ""))
-        if (parts.suspension == SuspensionKind.FULLY_CUSTOM || parts.suspension == SuspensionKind.HEIGHT_ADJUSTABLE) {
-            appendLine("- Suspension:")
-            pair("Ride height", f(suspension.rideHeightF), f(suspension.rideHeightR), " mm")
-            pair("Natural frequency", f(suspension.freqF), f(suspension.freqR), " Hz")
-            pair("Anti-roll bar", suspension.arbF, suspension.arbR)
-            pair("Damping compression", suspension.compF, suspension.compR, " %")
-            pair("Damping expansion", suspension.extF, suspension.extR, " %")
-            pair("Camber", f(suspension.camberF), f(suspension.camberR), "°")
-            pair("Toe", f(suspension.toeF), f(suspension.toeR), "°")
+        tyres.text?.let { appendLine("Tyres fitted (from the setup sheet): $it") }
+        if (parts.drivetrain != Drivetrain.UNKNOWN)
+            appendLine("Drivetrain (measured from wheel slip): ${parts.drivetrain.label}")
+        appendLine()
+        appendLine("Current values (exact — read from the driver's GT7 settings screen):")
+        var known = 0
+        Gt7Setting.entries.filter { isAdjustable(it) }.forEach { s ->
+            val vals = s.axles.filter { isAdjustable(s, it) }.mapNotNull { a -> valueOf(s, a)?.let { a to it } }
+            if (vals.isEmpty()) return@forEach
+            known++
+            appendLine("  - ${s.name} \"${s.gt7Name}\": " + vals.joinToString(" · ") { (a, v) ->
+                (if (a == Axle.NONE) "" else "${a.label} ") + s.formatWithUnit(v) +
+                    (rangeFor(s, a)?.let { r -> " (this car's range ${s.formatValue(r.min)}–${s.formatValue(r.max)})" } ?: "")
+            })
         }
-        if (parts.transmission == TransmissionKind.FULLY_CUSTOM || parts.transmission == TransmissionKind.FULLY_CUSTOM_RACING) {
-            appendLine("- Transmission:")
-            transmission.topSpeedKmh?.let { appendLine("  - Top speed (auto-spread): $it km/h") }
-            transmission.finalDrive?.let { appendLine("  - Final drive: ${f(it)}") }
-            val setGears = transmission.gears.withIndex().filter { it.value != null }
-            if (setGears.isNotEmpty())
-                appendLine("  - Gears: " + setGears.joinToString(" · ") { (i, g) -> "${i + 1}: ${f(g)}" })
+        if (known == 0) appendLine("  (none filled in)")
+        val unknown = Gt7Setting.entries.filter { s -> s.axles.any { isAdjustable(s, it) && valueOf(s, it) == null } }
+        if (unknown.isNotEmpty()) {
+            appendLine("Adjustable on this car but current value NOT known: " +
+                unknown.joinToString(", ") { "${it.name} \"${it.gt7Name}\"" })
         }
-        if (parts.differential != DiffKind.STOCK) {
-            appendLine("- Differential (${parts.differential.label}):")
-            pair("Initial torque", differential.initialF, differential.initialR)
-            pair("Acceleration sensitivity", differential.accelF, differential.accelR)
-            pair("Braking sensitivity", differential.brakeF, differential.brakeR)
-            differential.frontRearSplit?.let { appendLine("  - F/R torque split: $it") }
+        val fixed = Gt7Setting.entries.flatMap { st -> st.axles.filter { gameSays(st, it) == false }.map { a ->
+            st.label(a) + (valueOf(st, a)?.let { v -> " = ${st.formatWithUnit(v)}" } ?: "")
+        } }
+        if (fixed.isNotEmpty()) appendLine("Fixed on this car (greyed out on its GT7 settings screen — never recommend): " +
+            fixed.joinToString(", "))
+        val locked = Gt7Setting.entries.filter { !isAdjustable(it) && it.axles.none { a -> gameSays(it, a) == false } }
+        val undriven = Gt7Setting.entries.filter { s -> isAdjustable(s) && s.axles.any { !isAdjustable(s, it) } }
+        if (undriven.isNotEmpty()) appendLine("No ${if (parts.drivetrain == Drivetrain.RWD) "front" else "rear"} " +
+            "LSD on this ${parts.drivetrain.label.lowercase()} car — only the driven axle's values exist.")
+        if (locked.isNotEmpty()) {
+            appendLine("Not adjustable (the part that unlocks it is not fitted): " +
+                locked.joinToString(", ") { it.gt7Name })
         }
-        if (parts.frontAero || parts.rearWing) {
-            appendLine("- Downforce: front ${aero.front ?: "—"} · rear ${aero.rear ?: "—"}")
-        }
-        val p = power
-        if (p != Power()) {
-            appendLine("- Power/weight:" +
-                (p.ecuOutputPct?.let { " ECU $it%" } ?: "") +
-                (p.powerRestrictorPct?.let { " · restrictor $it%" } ?: "") +
-                (p.ballastKg?.let { " · ballast ${it} kg @ ${p.ballastPosition ?: 0}" } ?: ""))
-        }
-        brakes.balance?.let { appendLine("- Brake balance: $it (${if (it < 0) "front" else if (it > 0) "rear" else "neutral"})") }
-        if (notes.isNotBlank()) appendLine("- Notes: ${notes.trim()}")
+        if (notes.isNotBlank()) appendLine("Driver's notes: ${notes.trim()}")
     }
 }

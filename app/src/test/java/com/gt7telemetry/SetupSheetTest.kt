@@ -1,6 +1,9 @@
 package com.gt7telemetry
 
 import com.gt7telemetry.setup.SetupSheet
+import com.gt7telemetry.setup.isAdjustable
+import com.gt7telemetry.setup.valueOf
+import com.gt7telemetry.setup.withValue
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -46,24 +49,42 @@ class SetupSheetTest {
     }
 
     @Test
-    fun `briefing text includes unlocked settings and gates locked ones`() {
+    fun `briefing text uses GT7 names and gates locked settings`() {
         val text = sheet.toBriefingText()
-        assertTrue(text.contains("Ride height: 90 / 95 mm"))
-        assertTrue(text.contains("Anti-roll bar: 5 / 6"))
-        assertTrue(text.contains("Camber: 3 / 2°")) // whole numbers print without decimals
-        assertTrue(text.contains("Final drive: 3.62"))
-        assertTrue(text.contains("1: 2.82"))
-        assertTrue(text.contains("Acceleration sensitivity: — / 30"))
-        assertTrue(text.contains("rear 500"))
-        assertTrue(text.contains("Brake balance: -1 (front)"))
+        assertTrue(text.contains("BODY_HEIGHT \"Body Height Adjustment\": Front 90 mm · Rear 95 mm"))
+        assertTrue(text.contains("\"Anti-Roll Bar\": Front Lv 5 · Rear Lv 6"))
+        assertTrue(text.contains("\"Negative Camber Angle\": Front 3.0° · Rear 2.0°"))
+        assertTrue(text.contains("\"Final Gear\": 3.621"))
+        assertTrue(text.contains("\"1st Gear\": 2.824"))
+        assertTrue(text.contains("\"Acceleration Sensitivity\": Rear 30"))
+        assertTrue(text.contains("\"Downforce\": Rear 500"))
+        assertTrue(text.contains("\"Brake Balance\": -1"))
         assertTrue(text.contains("understeers"))
+        // Front LSD values are unset → listed as adjustable-but-unknown.
+        assertTrue(text.contains("NOT known:") && text.contains("LSD_ACCEL"))
 
-        // Stock suspension: none of the suspension settings may leak through.
+        // Stock suspension: none of the suspension values may leak through.
         val stock = sheet.copy(parts = sheet.parts.copy(suspension = SetupSheet.SuspensionKind.STOCK))
-        assertFalse(stock.toBriefingText().contains("Ride height"))
+        assertFalse(stock.toBriefingText().contains("Front 90 mm"))
 
         // Stock transmission gates gearing even when values are present.
         val stockTrans = sheet.copy(parts = sheet.parts.copy(transmission = SetupSheet.TransmissionKind.STOCK))
-        assertFalse(stockTrans.toBriefingText().contains("Final drive"))
+        assertFalse(stockTrans.toBriefingText().contains("3.621"))
+    }
+
+    @Test
+    fun `catalogue reads and writes every setting and unlocks its part`() {
+        var s = SetupSheet(carOrdinal = 1)
+        for (setting in com.gt7telemetry.setup.Gt7Setting.entries) {
+            for (axle in setting.axles) {
+                val v = setting.normalise((setting.min + setting.max) / 2)
+                s = s.withValue(setting, axle, v)
+                assertEquals("${setting.name} $axle", v, s.valueOf(setting, axle)!!, 1e-9)
+                assertTrue("${setting.name} should be adjustable after writing", s.isAdjustable(setting))
+            }
+        }
+        assertEquals("25:75", com.gt7telemetry.setup.Gt7Setting.TORQUE_DISTRIBUTION.formatValue(25.0))
+        assertEquals("−10 mm", com.gt7telemetry.setup.Gt7Setting.BODY_HEIGHT.formatDelta(100.0, 90.0))
+        assertEquals("+0.20 Hz", com.gt7telemetry.setup.Gt7Setting.NATURAL_FREQUENCY.formatDelta(2.0, 2.2))
     }
 }

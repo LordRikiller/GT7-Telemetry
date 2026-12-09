@@ -6,8 +6,20 @@ import androidx.lifecycle.viewModelScope
 import com.gt7telemetry.car.CarCatalog
 import com.gt7telemetry.car.SetupProbe
 import com.gt7telemetry.dash.DashLayout
+import com.gt7telemetry.car.MeasuredSetup
 import com.gt7telemetry.engineer.Briefing
 import com.gt7telemetry.engineer.EngineerClient
+import com.gt7telemetry.engineer.ReportSchema
+import com.gt7telemetry.engineer.ReportStore
+import com.gt7telemetry.engineer.SavedReport
+import com.gt7telemetry.engineer.sanitised
+import com.gt7telemetry.setup.ImagePrep
+import com.gt7telemetry.setup.SetupScan
+import com.gt7telemetry.setup.Axle
+import com.gt7telemetry.setup.Gt7Setting
+import com.gt7telemetry.setup.settingKey
+import com.gt7telemetry.setup.withValue
+import com.gt7telemetry.setup.withoutValue
 import com.gt7telemetry.logger.LapRecorder
 import com.gt7telemetry.logger.LapStore
 import com.gt7telemetry.logger.RecordedLap
@@ -62,6 +74,8 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     init {
         // Per-car setup sheets live on disk; a handful of small JSON files.
         SetupSheetStore.init(application)
+        // The last engineer report, so it's still there after a restart.
+        ReportStore.init(application)
         // Learned track fingerprints (name it once, recognised forever).
         TrackStore.init(application)
         // Load the bundled ~575-car catalog off the main thread, then refresh
@@ -85,6 +99,10 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         settings.engineerApiKey.stateIn(viewModelScope, SharingStarted.Eagerly, "")
     val engineerModel: StateFlow<String> =
         settings.engineerModel.stateIn(viewModelScope, SharingStarted.Eagerly, "")
+    val driverFeel: StateFlow<String> =
+        settings.driverFeel.stateIn(viewModelScope, SharingStarted.Eagerly, "")
+    fun setDriverFeel(t: String) = viewModelScope.launch { settings.setDriverFeel(t) }
+
     val setupNotes: StateFlow<String> =
         settings.setupNotes.stateIn(viewModelScope, SharingStarted.Eagerly, "")
     val tyres: StateFlow<String> =
@@ -93,9 +111,11 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     sealed interface EngineerState {
         data object Idle : EngineerState
         data object Working : EngineerState
-        data class Done(val text: String) : EngineerState
         data class Error(val message: String) : EngineerState
     }
+
+    /** The latest engineer report (persisted; survives restarts). */
+    val lastReport: StateFlow<SavedReport?> = ReportStore.last
 
     private val _engineerState = MutableStateFlow<EngineerState>(EngineerState.Idle)
     val engineerState: StateFlow<EngineerState> = _engineerState.asStateFlow()
@@ -137,17 +157,51 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     /** Back to analysing the live session's laps. */
     fun useLiveSession() { _engineerSource.value = null }
 
-    /** Build the shareable/analysable briefing text for the current session. */
-    fun buildBriefing(laps: List<RecordedLap>): String {
+    /** Everything one analysis is about, gathered once so briefing and checks agree. */
+    private data class SessionContext(
+        val ordinal: Int?,
+        val carName: String?,
+        val measured: MeasuredSetup?,
+        val sheet: SetupSheet?,
+        val track: String?,
+    )
+
+    private fun context(laps: List<RecordedLap>): SessionContext {
         val ordinal = laps.lastOrNull()?.carOrdinal
-        val car = CarCatalog.lookup(ordinal)?.name ?: ordinal?.takeIf { it != 0 }?.let { "GT7 car #$it" }
-        // Only attach measured setup that belongs to the recorded car.
-        val measured = SetupProbe.setup.value?.takeIf { ordinal == null || it.carOrdinal == ordinal }
-        // The recorded car's saved setup sheet is pulled up automatically.
-        val sheet = SetupSheetStore.forCar(ordinal)?.takeIf { it.hasAnyValues }
-        val track = laps.lastOrNull()?.let { TrackStore.identify(it) }
-        return Briefing.build(laps, car, setupNotes.value, measured, sheet, track)
+        return SessionContext(
+            ordinal = ordinal,
+            carName = CarCatalog.lookup(ordinal)?.name ?: ordinal?.takeIf { it != 0 }?.let { "GT7 car #$it" },
+            // Only attach measured setup that belongs to the recorded car.
+            measured = SetupProbe.setup.value?.takeIf { ordinal == null || it.carOrdinal == ordinal },
+            // The recorded car's saved setup sheet is pulled up automatically, with the
+            // gear ratios GT7 broadcasts (exact) taking precedence over typed/scanned ones.
+            sheet = SetupSheetStore.forCar(ordinal)?.takeIf { it.hasAnyValues }?.let { sh ->
+                val m = SetupProbe.setup.value?.takeIf { it.carOrdinal == ordinal }
+                if (m == null || m.gearRatios.none { it > 0.05 }) sh else withBroadcastGears(sh, m.gearRatios)
+            },
+            track = laps.lastOrNull()?.let { TrackStore.identify(it) },
+        )
     }
+
+    /** Exact broadcast ratios replace the sheet's; gears the car doesn't have are marked absent. */
+    private fun withBroadcastGears(sheet: SetupSheet, ratios: List<Double>): SetupSheet {
+        var s = sheet
+        Gt7Setting.entries.filter { it.gearIndex != null }.forEach { g ->
+            val r = ratios.getOrNull(g.gearIndex!!) ?: 0.0
+            s = if (r > 0.05) s.withValue(g, Axle.NONE, Math.round(r * 1000.0) / 1000.0).copy(parts = s.parts)
+            else s.withoutValue(g, Axle.NONE).copy(availability = s.availability + (settingKey(g, Axle.NONE) to false))
+        }
+        return s
+    }
+
+    /** The session data the engineer reads (no instructions). */
+    fun buildBriefing(laps: List<RecordedLap>): String {
+        val c = context(laps)
+        return Briefing.build(laps, c.carName, setupNotes.value, c.measured, c.sheet, c.track, driverFeel.value)
+    }
+
+    /** Instructions + data in one message, for pasting into any chat AI. */
+    fun buildShareableBriefing(laps: List<RecordedLap>): String = Briefing.forChat(buildBriefing(laps))
 
     /** Teach the app this lap's track name (recognised automatically after). */
     fun nameTrack(name: String, lap: RecordedLap) {
@@ -162,27 +216,121 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
      * The built-in engineer: exactly one bounded API request per press.
      * No loop, no retries — cost is capped by construction.
      */
-    fun askEngineer(laps: List<RecordedLap>) {
+    fun askEngineer(laps: List<RecordedLap>, sessionLabel: String, onDone: () -> Unit = {}) {
         if (_engineerState.value is EngineerState.Working) return
-        val briefing = buildBriefing(laps)
+        val ctx = context(laps)
+        val feel = driverFeel.value
+        val briefing = Briefing.build(laps, ctx.carName, setupNotes.value, ctx.measured, ctx.sheet, ctx.track, feel)
         val provider = engineerProvider.value
         val key = engineerApiKey.value
-        val model = engineerModel.value
+        val model = engineerModel.value.ifBlank { provider.defaultModel }
         if (key.isBlank()) {
-            _engineerState.value = EngineerState.Error("Add your API key below first.")
+            _engineerState.value = EngineerState.Error("Add your API key in Settings › AI engineer first.")
             return
         }
         _engineerState.value = EngineerState.Working
+        ReportStore.export("last_briefing.txt", Briefing.systemPrompt() + "\n\n===== USER MESSAGE =====\n\n" + briefing)
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) { EngineerClient.ask(provider, key, model, briefing) }
-            _engineerState.value = result.fold(
-                onSuccess = { EngineerState.Done(it) },
-                onFailure = { EngineerState.Error(it.message ?: "Request failed") },
+            val result = withContext(Dispatchers.IO) {
+                EngineerClient.ask(provider, key, model, Briefing.systemPrompt(), briefing, ReportSchema::schema)
+                    .mapCatching { text ->
+                        runCatching { ReportSchema.parse(text) }
+                            .getOrElse { error("The engineer's answer wasn't in the expected format — press Analyse again.") }
+                            .sanitised(ctx.sheet, ctx.measured)
+                    }
+            }
+            result.fold(
+                onSuccess = { report ->
+                    ReportStore.save(SavedReport(
+                        report = report,
+                        carOrdinal = ctx.ordinal ?: 0,
+                        carName = ctx.carName ?: "Unknown car",
+                        trackName = ctx.track,
+                        sessionLabel = sessionLabel,
+                        driverFeel = feel,
+                        model = model,
+                        createdAtMs = System.currentTimeMillis(),
+                    ))
+                    _engineerState.value = EngineerState.Idle
+                    onDone()
+                },
+                onFailure = { _engineerState.value = EngineerState.Error(it.message ?: "Request failed") },
             )
         }
     }
 
     fun resetEngineer() { _engineerState.value = EngineerState.Idle }
+
+    /**
+     * Write one recommended change onto the car's setup sheet (creating the
+     * sheet if needed) and tick it off on the report.
+     */
+    fun applyChange(index: Int) {
+        val saved = ReportStore.last.value ?: return
+        val change = saved.report.changes.getOrNull(index) ?: return
+        val setting = change.gt7 ?: return
+        val base = SetupSheetStore.forCar(saved.carOrdinal)
+            ?: SetupSheet(carOrdinal = saved.carOrdinal, carName = saved.carName)
+        saveSetupSheet(base.withValue(setting, change.axleEnum, change.recommended)
+            .copy(updatedAtMs = System.currentTimeMillis()))
+        ReportStore.save(saved.copy(applied = saved.applied + index))
+    }
+
+    // ---- Settings-screen scan ---------------------------------------------
+
+    sealed interface ScanState {
+        data object Idle : ScanState
+        data class Working(val photos: Int) : ScanState
+        data class Error(val message: String) : ScanState
+    }
+
+    private val _scanState = MutableStateFlow<ScanState>(ScanState.Idle)
+    val scanState: StateFlow<ScanState> = _scanState.asStateFlow()
+
+    /**
+     * Read GT7 settings-screen photos into [draft] with one vision request.
+     * The result goes back to the editor unsaved, so the driver checks it first.
+     */
+    fun scanSetup(uris: List<android.net.Uri>, draft: SetupSheet, onApplied: (SetupScan.Applied) -> Unit) {
+        if (uris.isEmpty() || _scanState.value is ScanState.Working) return
+        val provider = engineerProvider.value
+        val key = engineerApiKey.value
+        if (key.isBlank()) {
+            _scanState.value = ScanState.Error("Scanning uses the AI engineer — add your API key in Settings › AI engineer first.")
+            return
+        }
+        _scanState.value = ScanState.Working(uris.size)
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { uris.map { EngineerClient.Image(ImagePrep.load(getApplication(), it)) } }
+                    .mapCatching { images ->
+                        EngineerClient.ask(provider, key, engineerModel.value, SetupScan.SYSTEM, SetupScan.USER,
+                            SetupScan::schema, images).getOrThrow()
+                    }
+                    .mapCatching { text ->
+                        runCatching { SetupScan.parse(text) }
+                            .getOrElse { error("Couldn't make sense of the reading — try again.") }
+                    }
+            }
+            result.fold(
+                onSuccess = { r ->
+                    // The measured drivetrain decides which LSD axle can exist.
+                    val probe = SetupProbe.setup.value
+                    val base = if (draft.parts.drivetrain == SetupSheet.Drivetrain.UNKNOWN && probe != null &&
+                        probe.carOrdinal == draft.carOrdinal && probe.drivetrain != SetupSheet.Drivetrain.UNKNOWN
+                    ) draft.copy(parts = draft.parts.copy(drivetrain = probe.drivetrain)) else draft
+                    val applied = SetupScan.apply(base, r)
+                    _scanState.value = if (applied.notSettingsScreen)
+                        ScanState.Error("Those photos don't look like GT7's Car Settings screen.")
+                    else ScanState.Idle
+                    if (!applied.notSettingsScreen) onApplied(applied)
+                },
+                onFailure = { _scanState.value = ScanState.Error(it.message ?: "Scan failed") },
+            )
+        }
+    }
+
+    fun dismissScanError() { _scanState.value = ScanState.Idle }
     fun clearLaps() = LapRecorder.clear()
     fun setTyres(t: String) = viewModelScope.launch { settings.setTyres(t) }
 
@@ -194,8 +342,9 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     @Volatile var editorCarOrdinal: Int? = null
 
     fun saveSetupSheet(sheet: SetupSheet) {
-        val named = if (sheet.carName.isBlank())
-            sheet.copy(carName = CarCatalog.lookup(sheet.carOrdinal)?.name ?: "") else sheet
+        val named = (if (sheet.carName.isBlank())
+            sheet.copy(carName = CarCatalog.lookup(sheet.carOrdinal)?.name ?: "") else sheet)
+            .copy(updatedAtMs = System.currentTimeMillis())
         SetupSheetStore.save(named)
     }
 
