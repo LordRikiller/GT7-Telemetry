@@ -65,6 +65,11 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        # The action's default list still asks for the long-removed 'tools'
+        # package, which sdkmanager now rejects. AGP fetches the platform and
+        # build-tools it needs on its own.
+        with:
+          packages: platform-tools
 
       # Caches the Gradle distribution, resolved dependencies and the build
       # cache. Keyed on the version catalog + build scripts, which is what
