@@ -15,7 +15,11 @@ import com.gt7telemetry.engineer.SavedReport
 import com.gt7telemetry.engineer.sanitised
 import com.gt7telemetry.setup.ImagePrep
 import com.gt7telemetry.setup.SetupScan
+import com.gt7telemetry.setup.Axle
+import com.gt7telemetry.setup.Gt7Setting
+import com.gt7telemetry.setup.settingKey
 import com.gt7telemetry.setup.withValue
+import com.gt7telemetry.setup.withoutValue
 import com.gt7telemetry.logger.LapRecorder
 import com.gt7telemetry.logger.LapStore
 import com.gt7telemetry.logger.RecordedLap
@@ -165,10 +169,25 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             carName = CarCatalog.lookup(ordinal)?.name ?: ordinal?.takeIf { it != 0 }?.let { "GT7 car #$it" },
             // Only attach measured setup that belongs to the recorded car.
             measured = SetupProbe.setup.value?.takeIf { ordinal == null || it.carOrdinal == ordinal },
-            // The recorded car's saved setup sheet is pulled up automatically.
-            sheet = SetupSheetStore.forCar(ordinal)?.takeIf { it.hasAnyValues },
+            // The recorded car's saved setup sheet is pulled up automatically, with the
+            // gear ratios GT7 broadcasts (exact) taking precedence over typed/scanned ones.
+            sheet = SetupSheetStore.forCar(ordinal)?.takeIf { it.hasAnyValues }?.let { sh ->
+                val m = SetupProbe.setup.value?.takeIf { it.carOrdinal == ordinal }
+                if (m == null || m.gearRatios.none { it > 0.05 }) sh else withBroadcastGears(sh, m.gearRatios)
+            },
             track = laps.lastOrNull()?.let { TrackStore.identify(it) },
         )
+    }
+
+    /** Exact broadcast ratios replace the sheet's; gears the car doesn't have are marked absent. */
+    private fun withBroadcastGears(sheet: SetupSheet, ratios: List<Double>): SetupSheet {
+        var s = sheet
+        Gt7Setting.entries.filter { it.gearIndex != null }.forEach { g ->
+            val r = ratios.getOrNull(g.gearIndex!!) ?: 0.0
+            s = if (r > 0.05) s.withValue(g, Axle.NONE, Math.round(r * 1000.0) / 1000.0).copy(parts = s.parts)
+            else s.withoutValue(g, Axle.NONE).copy(availability = s.availability + (settingKey(g, Axle.NONE) to false))
+        }
+        return s
     }
 
     /** The session data the engineer reads (no instructions). */

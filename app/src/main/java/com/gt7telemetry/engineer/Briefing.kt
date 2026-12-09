@@ -56,7 +56,12 @@ object Briefing {
         - Everything else you would adjust — current value unknown — goes in "checks" with a
           direction and a concrete target. Never invent a current value.
         - Never recommend a setting listed as "Not adjustable".
-        - At most 6 changes, ordered by how much they help; priority 1 = do it first.
+        - At most 8 changes, ordered by how much they help; priority 1 = do it first.
+        - Review the WHOLE setup, not just the obvious problem. Every adjustable setting group —
+          Body Height Adjustment, Anti-Roll Bar, Damping Ratio (Compression/Expansion), Natural
+          Frequency, Negative Camber Angle, Toe Angle, the LSD settings, Downforce, gearing, Brake
+          Balance — must appear in "changes", "checks" or "kept". "kept" means you looked at it and
+          it is right for this car and track: say why in one sentence, citing the data.
         - "why" must cite the data: numbers, and where on the lap by corner id and distance from
           the corner list (e.g. "C4 at 1.85 km: entry 212 km/h, apex 96 km/h, 0.8 s of coasting").
           Never refer to raw timestamps.
@@ -67,6 +72,15 @@ object Briefing {
           Body Height Adjustment. Use it only for how much the car dives, squats or bottoms — never
           as the current Body Height Adjustment value.
         - Suspension travel is peak-to-peak over the session, kerbs included.
+        - Handling balance per corner phase (entry / mid / exit) comes from how much steering the
+          driver needed per g of cornering load compared with the lap's own average: US = needs
+          more lock than usual (understeer), OS = less (oversteer), CS = counter-steer seen (rear
+          stepping out). Use it for balance-related settings: camber, toe, anti-roll bars,
+          natural frequency, dampers, LSD and aero balance. Entry problems point to braking
+          stability, front grip and LSD Braking Sensitivity; exit problems to rear grip, traction
+          and Acceleration Sensitivity.
+        - GT7 sends one surface temperature per tyre (no inner/middle/outer), so camber can't be
+          judged from a temperature spread — judge it from balance and from front/rear grip.
         - Laps flagged INCIDENT are spins, crashes or wall contact: ignore them for setup and use
           them only to say where the driver got caught out.
         - Tyre temperatures are surface temperatures from the stream; GT7 broadcasts neither tyre
@@ -211,13 +225,16 @@ object Briefing {
                 appendLine("# Corners on the best lap (lap ${best.lapNumber}, ${fmtLap(best.lapTimeS)})")
                 appendLine("Detected from the speed trace; refer to them by id.")
                 appendLine()
-                appendLine("| Id | At km | Turn | Entry km/h | Min km/h | Exit km/h | Gear at min | Brake starts before min | Peak brake % | Peak lat G | Coasting s |")
-                appendLine("|---|---|---|---|---|---|---|---|---|---|---|")
+                appendLine("Balance columns: US understeer, OS oversteer, CS counter-steer, ok neutral, — no data.")
+                appendLine()
+                appendLine("| Id | At km | Turn | Entry km/h | Min km/h | Exit km/h | Gear at min | Brake starts before min | Peak brake % | Peak lat G | Coasting s | Balance entry/mid/exit |")
+                appendLine("|---|---|---|---|---|---|---|---|---|---|---|---|")
                 corners.forEach { c ->
                     appendLine("| ${c.id} | ${"%.2f".fmt(c.atKm)} | ${c.turn} | ${"%.0f".fmt(c.entryKmh)} " +
                         "| ${"%.0f".fmt(c.minKmh)} | ${"%.0f".fmt(c.exitKmh)} | ${c.gear} " +
                         "| ${c.brakeBeforeM?.let { "%.0f m".fmt(it) } ?: "no braking"} " +
-                        "| ${"%.0f".fmt(c.peakBrakePct)} | ${"%.2f".fmt(c.peakLatG)} | ${"%.1f".fmt(c.coastS)} |")
+                        "| ${"%.0f".fmt(c.peakBrakePct)} | ${"%.2f".fmt(c.peakLatG)} | ${"%.1f".fmt(c.coastS)} " +
+                        "| ${c.entry} / ${c.mid} / ${c.exit} |")
                 }
             }
 
@@ -277,6 +294,10 @@ object Briefing {
         val peakBrakePct: Double,
         val peakLatG: Double,
         val coastS: Double,
+        /** Balance per phase: "US", "OS", "CS" (counter-steer), "ok" or "—" (no steering data). */
+        val entry: String = "—",
+        val mid: String = "—",
+        val exit: String = "—",
     )
 
     /** Cumulative driven distance per sample, metres. */
@@ -308,6 +329,8 @@ object Briefing {
             return j
         }
         val out = ArrayList<Corner>()
+        val n0 = n
+        val balanceRef = balanceReference(lap)
         var lastApex = -1
         var i = 0
         while (i < n) {
@@ -357,7 +380,26 @@ object Briefing {
                 steer > 3 -> "$speedClass right"
                 else -> "$speedClass, straight-ish"
             }
+            val ref = balanceRef
+            fun phase(from: Int, to: Int): String {
+                if (ref == null) return "—"
+                var sum = 0.0; var n = 0; var counter = 0
+                for (j in from.coerceIn(0, n0 - 1)..to.coerceIn(0, n0 - 1)) {
+                    val st = lap.steerDeg[j]; val g = lap.latG[j]
+                    if (st.isNaN() || abs(g) < 0.5f) continue
+                    // Steering against the cornering direction = catching a slide.
+                    if (abs(st) > 4f && kotlin.math.sign(st) * ref.sign != kotlin.math.sign(g)) counter++
+                    else { sum += abs(st) / abs(g); n++ }
+                }
+                if (counter >= 3) return "CS"
+                if (n < 3) return "—"
+                val r = (sum / n) / ref.steerPerG
+                return when { r > 1.18 -> "US"; r < 0.85 -> "OS"; else -> "ok" }
+            }
             out += Corner(
+                entry = phase(brakeStart ?: idxAt(1.5f, i, -1), idxAt(0.4f, i, -1)),
+                mid = phase(idxAt(0.4f, i, -1), idxAt(0.4f, i, +1)),
+                exit = phase(idxAt(0.4f, i, +1), idxAt(2f, i, +1)),
                 id = "C${out.size + 1}",
                 atKm = dist[i] / 1000.0,
                 turn = turn,
@@ -374,6 +416,24 @@ object Briefing {
             i = hi + 1
         }
         return out
+    }
+
+    /** The lap's own steering-per-g baseline, and which sign links steering to lateral G. */
+    class BalanceRef(val steerPerG: Double, val sign: Float)
+
+    fun balanceReference(lap: RecordedLap): BalanceRef? {
+        if (!lap.hasSteering) return null
+        val ratios = ArrayList<Double>()
+        var agree = 0; var disagree = 0
+        for (j in 0 until lap.sampleCount) {
+            val st = lap.steerDeg[j]; val g = lap.latG[j]
+            if (st.isNaN() || abs(g) < 0.8f || abs(st) < 3f) continue
+            ratios += (abs(st) / abs(g)).toDouble()
+            if (kotlin.math.sign(st) == kotlin.math.sign(g)) agree++ else disagree++
+        }
+        if (ratios.size < 50) return null
+        ratios.sort()
+        return BalanceRef(ratios[ratios.size / 2], if (agree >= disagree) 1f else -1f)
     }
 
     fun fmtLap(s: Double): String = if (s <= 0) "—" else {

@@ -32,6 +32,8 @@ data class EngineerReport(
     /** Settings worth adjusting whose current value the app doesn't know. */
     val checks: List<SetupCheck> = emptyList(),
     val driving: List<DrivingNote> = emptyList(),
+    /** Settings reviewed and deliberately left as they are. */
+    val kept: List<KeptSetting> = emptyList(),
     /** Compound advice in plain words ("" = keep the current tyres). */
     val tyres: String = "",
     /** Short notes on the data's limits (e.g. "only 2 clean laps"). */
@@ -63,6 +65,16 @@ data class SetupCheck(
     /** Concrete target, e.g. "about 2 steps softer than now" or "95 mm if it's higher than that". */
     val target: String = "",
     val why: String = "",
+) {
+    val gt7: Gt7Setting? get() = Gt7Setting.byId(setting)
+    val axleEnum: Axle get() = runCatching { Axle.valueOf(axle.uppercase()) }.getOrDefault(Axle.NONE)
+}
+
+@Serializable
+data class KeptSetting(
+    val setting: String,
+    val axle: String = "NONE",
+    val reason: String = "",
 ) {
     val gt7: Gt7Setting? get() = Gt7Setting.byId(setting)
     val axleEnum: Axle get() = runCatching { Axle.valueOf(axle.uppercase()) }.getOrDefault(Axle.NONE)
@@ -134,7 +146,13 @@ object ReportSchema {
             put("issue", str("What the data shows the driver doing"))
             put("fix", str("What to do differently"))
         }
-        return obj(listOf("summary", "changes", "checks", "tyres", "driving", "caveats")) {
+        val kept = obj(listOf("setting", "axle", "reason")) {
+            put("setting", enumStr(settingIds, "Setting id from the glossary"))
+            put("axle", enumStr(listOf("FRONT", "REAR", "NONE"), "FRONT/REAR for per-axle settings, NONE otherwise"))
+            put("reason", str("Why it is right as it is, citing the data"))
+        }
+        return obj(listOf("summary", "changes", "checks", "kept", "tyres", "driving", "caveats")) {
+            put("kept", arr(kept))
             put("tyres", str("Tyre compound advice using GT7's compound names (e.g. 'Racing: Medium'), with the evidence; empty string if the current tyres are right"))
             put("summary", str("One or two plain sentences: the main problem this session"))
             put("changes", arr(change))
@@ -193,7 +211,14 @@ fun EngineerReport.sanitised(sheet: SetupSheet?, measured: MeasuredSetup?): Engi
         k.copy(setting = s.name, axle = fixAxle(s, k.axleEnum).name,
             direction = k.direction.uppercase().takeIf { it in setOf("RAISE", "LOWER", "VERIFY") } ?: "VERIFY")
     }
+    val keptReviewed = kept.mapNotNull { k ->
+        val s = k.gt7 ?: return@mapNotNull null
+        val ax = fixAxle(s, k.axleEnum)
+        if (sheet != null && !sheet.isAdjustable(s, ax)) return@mapNotNull null
+        k.copy(setting = s.name, axle = ax.name)
+    }
     return copy(
+        kept = keptReviewed,
         changes = keptChanges.sortedBy { it.priority }.mapIndexed { i, c -> c.copy(priority = i + 1) },
         checks = keptChecks + demoted,
     )

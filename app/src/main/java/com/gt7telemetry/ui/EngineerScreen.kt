@@ -299,6 +299,22 @@ private fun ReportView(
                 ChangeCard(c, first = i == 0, applied = i in saved.applied) { viewModel.applyChange(i) }
             }
 
+            if (rep.kept.isNotEmpty()) {
+                SectionHeading("CHECKED AND KEPT")
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
+                        rep.kept.forEachIndexed { i, k ->
+                            val st = k.gt7 ?: return@forEachIndexed
+                            if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
+                            Column(Modifier.padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(st.label(k.axleEnum), color = Palette.Paint, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                if (k.reason.isNotBlank()) Text(k.reason, color = Palette.Ink, fontSize = 13.sp, lineHeight = 18.sp)
+                            }
+                        }
+                    }
+                }
+            }
+
             if (rep.tyres.isNotBlank()) {
                 SectionHeading("TYRES")
                 Card(Modifier.fillMaxWidth()) {
@@ -479,6 +495,10 @@ private fun reportAsText(s: SavedReport): String = buildString {
             if (c.why.isNotBlank()) appendLine("   Why: ${c.why}")
             if (c.effect.isNotBlank()) appendLine("   You'll feel: ${c.effect}")
         }
+    }
+    if (r.kept.isNotEmpty()) {
+        appendLine(); appendLine("CHECKED AND KEPT")
+        r.kept.forEach { k -> val st = k.gt7 ?: return@forEach; appendLine("- ${st.label(k.axleEnum)}: ${k.reason}") }
     }
     if (r.tyres.isNotBlank()) { appendLine(); appendLine("TYRES"); appendLine(r.tyres) }
     if (r.checks.isNotEmpty()) {
