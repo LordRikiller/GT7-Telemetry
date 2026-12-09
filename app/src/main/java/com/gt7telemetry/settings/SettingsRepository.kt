@@ -15,7 +15,7 @@ enum class DashMode { AUTO, MANUAL }
 
 /** Which API the built-in race engineer talks to (with the user's own key). */
 enum class EngineerProvider(val label: String, val defaultModel: String, val keyHint: String) {
-    ANTHROPIC("Claude (Anthropic)", "claude-sonnet-5", "sk-ant-…  (console.anthropic.com)"),
+    ANTHROPIC("Claude (Anthropic)", "claude-sonnet-5-5", "sk-ant-…  (console.anthropic.com)"),
     GEMINI("Gemini (Google)", "gemini-2.5-flash", "AIza…  (aistudio.google.com — free tier)"),
 }
 

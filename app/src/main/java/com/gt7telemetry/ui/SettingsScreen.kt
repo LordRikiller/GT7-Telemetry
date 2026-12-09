@@ -135,6 +135,12 @@ fun SettingsScreen(viewModel: DashboardViewModel, onBack: () -> Unit, onOpenConn
 
         SectionDivider()
 
+        // ---- AI engineer ----
+        SectionLabel("AI engineer")
+        EngineerSettings(viewModel)
+
+        SectionDivider()
+
         // ---- Units ----
         SectionLabel("Units")
         ToggleRow("Speed", if (useMph) "mph" else "km/h", useMph) { viewModel.setUseMph(it) }
@@ -177,6 +183,59 @@ fun SettingsScreen(viewModel: DashboardViewModel, onBack: () -> Unit, onOpenConn
             "Standalone live telemetry for Gran Turismo 7. Not affiliated with Sony / Polyphony Digital.",
             fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, bottom = 30.dp)
         )
+    }
+}
+
+/**
+ * Provider, key and model for the built-in engineer (and the setup-screen
+ * scan, which uses the same key). One request per button press, never in
+ * the background; the key stays on the phone.
+ */
+@Composable
+private fun EngineerSettings(viewModel: DashboardViewModel) {
+    val provider by viewModel.engineerProvider.collectAsStateWithLifecycle()
+    val apiKey by viewModel.engineerApiKey.collectAsStateWithLifecycle()
+    val model by viewModel.engineerModel.collectAsStateWithLifecycle()
+    Text(
+        "Your own API key powers Analyse and the setup-screen scan. Each press is one capped request — " +
+            "usually a few US cents on Claude, free within Gemini's free tier. Nothing runs in the background " +
+            "and the key never leaves this phone.",
+        color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.padding(bottom = 10.dp),
+    )
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        com.gt7telemetry.settings.EngineerProvider.entries.forEach { p ->
+            ModePill(p.label.substringBefore(" ("), p.label.substringAfter("(").removeSuffix(")"),
+                p == provider, Modifier.weight(1f)) { viewModel.setEngineerProvider(p) }
+        }
+    }
+    Spacer(Modifier.height(10.dp))
+    var keyDraft by remember(provider, apiKey) { mutableStateOf(apiKey) }
+    var showKey by remember { mutableStateOf(false) }
+    OutlinedTextField(
+        value = keyDraft,
+        onValueChange = { keyDraft = it },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        label = { Text("API key — ${provider.keyHint}") },
+        visualTransformation = if (showKey) androidx.compose.ui.text.input.VisualTransformation.None
+            else androidx.compose.ui.text.input.PasswordVisualTransformation(),
+        trailingIcon = { TextButton(onClick = { showKey = !showKey }) { Text(if (showKey) "Hide" else "Show") } },
+    )
+    var modelDraft by remember(provider, model) { mutableStateOf(model) }
+    Spacer(Modifier.height(8.dp))
+    OutlinedTextField(
+        value = modelDraft,
+        onValueChange = { modelDraft = it },
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+        label = { Text("Model (blank = ${provider.defaultModel})") },
+    )
+    if (keyDraft != apiKey || modelDraft != model) {
+        Spacer(Modifier.height(8.dp))
+        Button(onClick = {
+            if (keyDraft != apiKey) viewModel.setEngineerApiKey(keyDraft)
+            if (modelDraft != model) viewModel.setEngineerModel(modelDraft)
+        }) { Text("Save") }
     }
 }
 

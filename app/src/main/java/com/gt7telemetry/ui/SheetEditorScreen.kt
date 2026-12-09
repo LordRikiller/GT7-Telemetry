@@ -37,7 +37,18 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gt7telemetry.TelemetryRepository
 import com.gt7telemetry.car.CarCatalog
 import com.gt7telemetry.car.SetupProbe
+import com.gt7telemetry.setup.SetupScan
 import com.gt7telemetry.setup.SetupSheet
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.FileProvider
+import java.io.File
 import java.util.Locale
 
 /**
@@ -65,17 +76,19 @@ fun SheetEditorScreen(
     var draft by remember { mutableStateOf(loadDraft(carOrdinal, sheets, catalogRevision)) }
     var showPicker by remember { mutableStateOf(false) }
     var savedFlash by remember { mutableStateOf(false) }
+    var lastScan by remember { mutableStateOf<SetupScan.Applied?>(null) }
 
     fun switchCar(ordinal: Int) {
         carOrdinal = ordinal
         viewModel.editorCarOrdinal = ordinal
         draft = loadDraft(ordinal, sheets, catalogRevision)
+        lastScan = null
         epoch++
     }
 
     Column(Modifier.fillMaxSize().background(Palette.Asphalt).systemBarsPadding().padding(12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Pill("‹ SETUP", onClick = onBack)
+            Pill("‹ BACK", onClick = onBack)
             Spacer(Modifier.width(10.dp))
             Text("SETUP SHEET", color = Palette.Paint, fontSize = 14.sp,
                 fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
@@ -124,6 +137,18 @@ fun SheetEditorScreen(
             } else {
                 fun update(next: SetupSheet) { draft = next; savedFlash = false }
 
+                // ---- Scan GT7's settings screen ----------------------------
+                ScanCard(
+                    viewModel = viewModel,
+                    lastScan = lastScan,
+                    draft = d,
+                    onScanned = { applied ->
+                        update(applied.sheet)
+                        lastScan = applied
+                        epoch++
+                    },
+                )
+
                 // ---- Suspension --------------------------------------------
                 SheetCard("SUSPENSION") {
                     KindChips(SetupSheet.SuspensionKind.entries.map { it.label },
@@ -132,27 +157,27 @@ fun SheetEditorScreen(
                     }
                     val s = d.parts.suspension
                     if (s == SetupSheet.SuspensionKind.HEIGHT_ADJUSTABLE || s == SetupSheet.SuspensionKind.FULLY_CUSTOM) {
-                        FRRow("Ride height (mm)", epoch, d.suspension.rideHeightF, d.suspension.rideHeightR) { f, r ->
+                        FRRow("Body Height Adjustment (mm)", epoch, d.suspension.rideHeightF, d.suspension.rideHeightR) { f, r ->
                             update(d.copy(suspension = d.suspension.copy(rideHeightF = f, rideHeightR = r)))
                         }
                     }
                     if (s == SetupSheet.SuspensionKind.FULLY_CUSTOM) {
-                        FRRow("Natural freq (Hz)", epoch, d.suspension.freqF, d.suspension.freqR) { f, r ->
+                        FRRow("Natural Frequency (Hz)", epoch, d.suspension.freqF, d.suspension.freqR) { f, r ->
                             update(d.copy(suspension = d.suspension.copy(freqF = f, freqR = r)))
                         }
-                        FRRowInt("Anti-roll bar (1–10)", epoch, d.suspension.arbF, d.suspension.arbR) { f, r ->
+                        FRRowInt("Anti-Roll Bar (Lv 1–10)", epoch, d.suspension.arbF, d.suspension.arbR) { f, r ->
                             update(d.copy(suspension = d.suspension.copy(arbF = f, arbR = r)))
                         }
-                        FRRowInt("Damping comp. (%)", epoch, d.suspension.compF, d.suspension.compR) { f, r ->
+                        FRRowInt("Damping Ratio (Compression) %", epoch, d.suspension.compF, d.suspension.compR) { f, r ->
                             update(d.copy(suspension = d.suspension.copy(compF = f, compR = r)))
                         }
-                        FRRowInt("Damping exp. (%)", epoch, d.suspension.extF, d.suspension.extR) { f, r ->
+                        FRRowInt("Damping Ratio (Expansion) %", epoch, d.suspension.extF, d.suspension.extR) { f, r ->
                             update(d.copy(suspension = d.suspension.copy(extF = f, extR = r)))
                         }
-                        FRRow("Camber (°)", epoch, d.suspension.camberF, d.suspension.camberR) { f, r ->
+                        FRRow("Negative Camber Angle (°)", epoch, d.suspension.camberF, d.suspension.camberR) { f, r ->
                             update(d.copy(suspension = d.suspension.copy(camberF = f, camberR = r)))
                         }
-                        FRRow("Toe (°)", epoch, d.suspension.toeF, d.suspension.toeR) { f, r ->
+                        FRRow("Toe Angle (° · − out / + in)", epoch, d.suspension.toeF, d.suspension.toeR) { f, r ->
                             update(d.copy(suspension = d.suspension.copy(toeF = f, toeR = r)))
                         }
                     }
@@ -171,9 +196,11 @@ fun SheetEditorScreen(
                         if (probe != null && probe.carOrdinal == d.carOrdinal &&
                             probe.gearRatios.any { it > 0.05 }
                         ) {
-                            Pill("PREFILL FROM TELEMETRY", accent = true) {
+                            Pill("PREFILL GEAR RATIOS FROM TELEMETRY", accent = true) {
+                                // Gear ratios are broadcast exactly; the Final Gear is only
+                                // an estimate from rpm vs wheel speed, so it isn't copied —
+                                // the engineer would otherwise treat a guess as the real value.
                                 update(d.copy(transmission = d.transmission.copy(
-                                    finalDrive = probe.finalDriveEst?.let { Math.round(it * 1000.0) / 1000.0 },
                                     gears = List(8) { i ->
                                         probe.gearRatios.getOrNull(i)?.takeIf { it > 0.05 }
                                             ?.let { Math.round(it * 1000.0) / 1000.0 }
@@ -183,15 +210,15 @@ fun SheetEditorScreen(
                             }
                             Spacer(Modifier.height(6.dp))
                         }
-                        FRRow("Final drive / top speed (km/h)", epoch,
+                        FRRow("Final Gear / Top Speed (km/h)", epoch,
                             d.transmission.finalDrive, d.transmission.topSpeedKmh?.toDouble(),
-                            labels = "FINAL" to "TOP SPD") { f, r ->
+                            labels = "FINAL GEAR" to "TOP SPEED") { f, r ->
                             update(d.copy(transmission = d.transmission.copy(
                                 finalDrive = f, topSpeedKmh = r?.toInt())))
                         }
                         // Gears, two per row.
                         for (g in 0 until 8 step 2) {
-                            FRRow("Gear ${g + 1} / ${g + 2}", epoch,
+                            FRRow("${ordinal(g + 1)} / ${ordinal(g + 2)} Gear", epoch,
                                 d.transmission.gears.getOrNull(g), d.transmission.gears.getOrNull(g + 1),
                                 labels = "${g + 1}" to "${g + 2}") { a, b ->
                                 val gears = d.transmission.gears.toMutableList()
@@ -204,22 +231,22 @@ fun SheetEditorScreen(
                 }
 
                 // ---- Differential ------------------------------------------
-                SheetCard("DIFFERENTIAL") {
+                SheetCard("DIFFERENTIAL GEAR") {
                     KindChips(SetupSheet.DiffKind.entries.map { it.label },
                         d.parts.differential.ordinal) { i ->
                         update(d.copy(parts = d.parts.copy(differential = SetupSheet.DiffKind.entries[i])))
                     }
                     if (d.parts.differential != SetupSheet.DiffKind.STOCK) {
-                        FRRowInt("Initial torque", epoch, d.differential.initialF, d.differential.initialR) { f, r ->
+                        FRRowInt("Initial Torque", epoch, d.differential.initialF, d.differential.initialR) { f, r ->
                             update(d.copy(differential = d.differential.copy(initialF = f, initialR = r)))
                         }
-                        FRRowInt("Accel sensitivity", epoch, d.differential.accelF, d.differential.accelR) { f, r ->
+                        FRRowInt("Acceleration Sensitivity", epoch, d.differential.accelF, d.differential.accelR) { f, r ->
                             update(d.copy(differential = d.differential.copy(accelF = f, accelR = r)))
                         }
-                        FRRowInt("Braking sensitivity", epoch, d.differential.brakeF, d.differential.brakeR) { f, r ->
+                        FRRowInt("Braking Sensitivity", epoch, d.differential.brakeF, d.differential.brakeR) { f, r ->
                             update(d.copy(differential = d.differential.copy(brakeF = f, brakeR = r)))
                         }
-                        TextRow("F/R torque split (AWD, e.g. 30:70)", epoch, d.differential.frontRearSplit ?: "") {
+                        TextRow("Front/Rear Torque Distribution (AWD, e.g. 30:70)", epoch, d.differential.frontRearSplit ?: "") {
                             update(d.copy(differential = d.differential.copy(frontRearSplit = it.ifBlank { null })))
                         }
                     }
@@ -234,7 +261,7 @@ fun SheetEditorScreen(
                         update(d.copy(parts = d.parts.copy(rearWing = it)))
                     }
                     if (d.parts.frontAero || d.parts.rearWing) {
-                        FRRowInt("Downforce level", epoch,
+                        FRRowInt("Downforce", epoch,
                             if (d.parts.frontAero) d.aero.front else null,
                             if (d.parts.rearWing) d.aero.rear else null) { f, r ->
                             update(d.copy(aero = d.aero.copy(
@@ -254,8 +281,8 @@ fun SheetEditorScreen(
                         update(d.copy(parts = d.parts.copy(ecuTuned = it)))
                     }
                     if (d.parts.ecuTuned) {
-                        FRRowInt("ECU output / restrictor (%)", epoch, d.power.ecuOutputPct, d.power.powerRestrictorPct,
-                            labels = "ECU" to "RESTR") { f, r ->
+                        FRRowInt("ECU Output Adjustment / Power Restrictor (%)", epoch, d.power.ecuOutputPct, d.power.powerRestrictorPct,
+                            labels = "ECU" to "RESTRICTOR") { f, r ->
                             update(d.copy(power = d.power.copy(ecuOutputPct = f, powerRestrictorPct = r)))
                         }
                     }
@@ -263,7 +290,7 @@ fun SheetEditorScreen(
                         update(d.copy(parts = d.parts.copy(ballastFitted = it)))
                     }
                     if (d.parts.ballastFitted) {
-                        FRRowInt("Ballast kg / position (−50 F … +50 R)", epoch,
+                        FRRowInt("Ballast (kg) / Ballast Positioning (−50 F … +50 R)", epoch,
                             d.power.ballastKg, d.power.ballastPosition,
                             labels = "KG" to "POS") { f, r ->
                             update(d.copy(power = d.power.copy(ballastKg = f, ballastPosition = r)))
@@ -277,10 +304,18 @@ fun SheetEditorScreen(
                         update(d.copy(parts = d.parts.copy(brakeBalanceController = it)))
                     }
                     if (d.parts.brakeBalanceController) {
-                        FRRowInt("Balance (−5 front … +5 rear)", epoch, d.brakes.balance, null,
+                        FRRowInt("Brake Balance (−5 front … +5 rear)", epoch, d.brakes.balance, null,
                             labels = "BAL" to "") { f, _ ->
                             update(d.copy(brakes = d.brakes.copy(balance = f)))
                         }
+                    }
+                }
+
+                // ---- Driving assists ---------------------------------------
+                SheetCard("DRIVING ASSISTS") {
+                    FRRowInt("Traction Control (0 off … 5)", epoch, d.assists.tractionControl, null,
+                        labels = "TC" to "") { f, _ ->
+                        update(d.copy(assists = d.assists.copy(tractionControl = f)))
                     }
                 }
 
@@ -300,6 +335,90 @@ fun SheetEditorScreen(
         onDismiss = { showPicker = false },
         onPick = { ordinal -> showPicker = false; switchCar(ordinal) },
     )
+}
+
+private fun ordinal(n: Int): String = n.toString() + when {
+    n % 100 in 11..13 -> "th"
+    n % 10 == 1 -> "st"
+    n % 10 == 2 -> "nd"
+    n % 10 == 3 -> "rd"
+    else -> "th"
+}
+
+/**
+ * Photograph (or pick screenshots of) GT7's Car Settings pages; one vision
+ * request reads every value into the draft. Photos queue up first so all
+ * pages go in one request; nothing is saved until the driver taps SAVE.
+ */
+@Composable
+private fun ScanCard(
+    viewModel: DashboardViewModel,
+    lastScan: SetupScan.Applied?,
+    draft: SetupSheet,
+    onScanned: (SetupScan.Applied) -> Unit,
+) {
+    val context = LocalContext.current
+    val scanState by viewModel.scanState.collectAsStateWithLifecycle()
+    var pending by remember { mutableStateOf(listOf<Uri>()) }
+    var cameraUri by remember { mutableStateOf<Uri?>(null) }
+
+    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(8)) { uris ->
+        pending = (pending + uris).distinct().take(8)
+    }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val u = cameraUri
+        if (ok && u != null) pending = (pending + u).take(8)
+    }
+    fun newCameraUri(): Uri {
+        val dir = File(context.cacheDir, "scans").apply { mkdirs() }
+        val f = File(dir, "gt7-settings-${System.currentTimeMillis()}.jpg")
+        return FileProvider.getUriForFile(context, "${context.packageName}.updates", f)
+    }
+
+    SheetCard("SCAN GT7'S SETTINGS SCREEN") {
+        Text("Photograph each page of the Car Settings screen (or pick PS5 screenshots). " +
+            "Every value is read in one request, then you check it and tap SAVE.",
+            color = Palette.InkDim, fontSize = 12.sp, lineHeight = 17.sp)
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Pill("TAKE PHOTO") { newCameraUri().also { cameraUri = it; camera.launch(it) } }
+            Pill("FROM GALLERY") {
+                gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }
+            if (pending.isNotEmpty()) Pill("CLEAR") { pending = emptyList() }
+        }
+        when (val s = scanState) {
+            is DashboardViewModel.ScanState.Working -> {
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(18.dp), color = Palette.Amber, strokeWidth = 2.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text("Reading ${s.photos} photo${if (s.photos == 1) "" else "s"}…", color = Palette.Ink, fontSize = 13.sp)
+                }
+            }
+            is DashboardViewModel.ScanState.Error -> {
+                Spacer(Modifier.height(10.dp))
+                Text(s.message, color = Palette.Bad, fontSize = 12.sp)
+                Spacer(Modifier.height(4.dp))
+                Pill("OK") { viewModel.dismissScanError() }
+            }
+            DashboardViewModel.ScanState.Idle -> if (pending.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Pill("READ ${pending.size} PHOTO${if (pending.size == 1) "" else "S"}", accent = true) {
+                    val uris = pending
+                    viewModel.scanSetup(uris, draft) { applied -> pending = emptyList(); onScanned(applied) }
+                }
+            }
+        }
+        lastScan?.let { a ->
+            Spacer(Modifier.height(10.dp))
+            Text("Read ${a.changed.size} value${if (a.changed.size == 1) "" else "s"} — check them below, then SAVE.",
+                color = Palette.Good, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            a.unreadableNotes.forEach {
+                Text("Couldn't read: $it", color = Palette.Amber, fontSize = 12.sp, lineHeight = 17.sp)
+            }
+        }
+    }
 }
 
 private fun loadDraft(

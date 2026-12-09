@@ -111,7 +111,8 @@ object CarCatalog {
             out[id] = Entry(
                 manufacturer = maker,
                 model = model,
-                display_name = if (maker != null) "$maker $model" else model,
+                // Some models already start with the maker ("Xiaomi VGT") — don't say it twice.
+                display_name = if (maker != null && !model.startsWith(maker, ignoreCase = true)) "$maker $model" else model,
             )
         }
         return out

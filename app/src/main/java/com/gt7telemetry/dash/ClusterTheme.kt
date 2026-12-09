@@ -376,6 +376,12 @@ enum class DashLayout(
             "skoda" to "volkswagen",
             "ds automobiles" to "citroen",
             "polestar" to "volvo",
+            // The Seven (GT7 1.70) has a bare track-day dash — the Radical's
+            // red-on-silver LCD bar is the closest instrument language.
+            "caterham" to "radical",
+            // Listed by GT7 with no cars yet; mapped so future cars land right.
+            "renault sport" to "renault",
+            "willys" to "jeep",
             // Design-house Vision GT one-offs wear the Gran Turismo cluster.
             "bvlgari" to "gran turismo",
             "italdesign" to "gran turismo",

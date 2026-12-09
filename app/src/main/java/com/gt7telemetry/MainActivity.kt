@@ -69,6 +69,8 @@ private enum class Screen { DASHBOARD, SETTINGS, CONNECTION, LOGGER, ENGINEER, S
 @Composable
 private fun AppRoot(viewModel: DashboardViewModel) {
     var screen by remember { mutableStateOf(Screen.DASHBOARD) }
+    // The setup sheet opens from both the Setup screen and the engineer; go back where it came from.
+    var sheetReturn by remember { mutableStateOf(Screen.SETUP) }
 
     // Hand a finished download to the system installer. This lives here — above
     // both screens — so it fires no matter which screen is showing when the
@@ -108,16 +110,22 @@ private fun AppRoot(viewModel: DashboardViewModel) {
             viewModel = viewModel,
             onBack = { screen = Screen.DASHBOARD },
             onOpenLogger = { screen = Screen.LOGGER },
+            onOpenSheet = { ordinal ->
+                if (ordinal != null && ordinal != 0) viewModel.editorCarOrdinal = ordinal
+                sheetReturn = Screen.ENGINEER
+                screen = Screen.SHEET
+            },
+            onOpenSettings = { screen = Screen.SETTINGS },
         )
         Screen.SETUP -> SetupScreen(
             viewModel = viewModel,
             onBack = { screen = Screen.DASHBOARD },
             onOpenEngineer = { viewModel.useLiveSession(); screen = Screen.ENGINEER },
-            onOpenSheet = { screen = Screen.SHEET },
+            onOpenSheet = { sheetReturn = Screen.SETUP; screen = Screen.SHEET },
         )
         Screen.SHEET -> SheetEditorScreen(
             viewModel = viewModel,
-            onBack = { screen = Screen.SETUP },
+            onBack = { screen = sheetReturn },
         )
     }
 }
