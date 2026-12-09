@@ -175,4 +175,18 @@ class EngineerReportTest {
         assertFalse(a.notSettingsScreen)
         assertTrue(a.sheet.toBriefingText().contains("Racing: Medium"))
     }
+
+    @Test
+    fun `review covers every group and marks fixed ones`() {
+        val schema = ReportSchema.schema(true).toString()
+        com.gt7telemetry.engineer.ReviewGroup.entries.forEach { assertTrue(it.key, schema.contains("\"${it.key}\"")) }
+        val fixedAero = sheet.copy(availability = mapOf("DOWNFORCE:FRONT" to false, "DOWNFORCE:REAR" to false))
+        val r = EngineerReport(review = mapOf(
+            "camber" to com.gt7telemetry.engineer.ReviewItem("KEEP", "balanced"),
+            "downforce" to com.gt7telemetry.engineer.ReviewItem("CHANGE", "more rear"),
+        )).sanitised(fixedAero, null)
+        assertEquals("KEEP", r.review["camber"]!!.verdict)
+        assertEquals("NOT_ADJUSTABLE", r.review["downforce"]!!.verdict)
+        assertEquals(com.gt7telemetry.engineer.ReviewGroup.entries.size, r.review.size)
+    }
 }

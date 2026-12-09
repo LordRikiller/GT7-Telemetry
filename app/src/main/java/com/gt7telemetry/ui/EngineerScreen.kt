@@ -285,6 +285,32 @@ private fun ReportView(
                 }
             }
 
+            if (rep.review.isNotEmpty()) {
+                SectionHeading("SETUP REVIEW")
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
+                        com.gt7telemetry.engineer.ReviewGroup.entries.forEachIndexed { i, g ->
+                            val item = rep.review[g.key] ?: return@forEachIndexed
+                            if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
+                            Row(Modifier.padding(vertical = 9.dp)) {
+                                val (label, color) = when (item.verdict) {
+                                    "CHANGE" -> "CHANGE" to Palette.Amber
+                                    "CHECK" -> "CHECK" to Palette.Blue
+                                    "NOT_ADJUSTABLE" -> "FIXED" to Palette.InkMute
+                                    else -> "KEEP" to Palette.Good
+                                }
+                                Text(label, color = color, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.width(62.dp).padding(top = 2.dp))
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(g.title, color = Palette.Paint, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                    if (item.note.isNotBlank()) Text(item.note, color = Palette.Ink, fontSize = 13.sp, lineHeight = 18.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             if (rep.changes.isEmpty()) {
                 Card(Modifier.fillMaxWidth()) {
                     Text(
@@ -494,6 +520,13 @@ private fun reportAsText(s: SavedReport): String = buildString {
                 "${st.formatWithUnit(c.current)} → ${st.formatWithUnit(c.recommended)} (${st.formatDelta(c.current, c.recommended)})")
             if (c.why.isNotBlank()) appendLine("   Why: ${c.why}")
             if (c.effect.isNotBlank()) appendLine("   You'll feel: ${c.effect}")
+        }
+    }
+    if (r.review.isNotEmpty()) {
+        appendLine(); appendLine("SETUP REVIEW")
+        com.gt7telemetry.engineer.ReviewGroup.entries.forEach { g ->
+            val it = r.review[g.key] ?: return@forEach
+            appendLine("- ${g.title}: ${it.verdict.lowercase().replace('_', ' ')} — ${it.note}")
         }
     }
     if (r.kept.isNotEmpty()) {

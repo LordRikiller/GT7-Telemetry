@@ -32,8 +32,10 @@ data class EngineerReport(
     /** Settings worth adjusting whose current value the app doesn't know. */
     val checks: List<SetupCheck> = emptyList(),
     val driving: List<DrivingNote> = emptyList(),
-    /** Settings reviewed and deliberately left as they are. */
+    /** Settings reviewed and deliberately left as they are (older reports). */
     val kept: List<KeptSetting> = emptyList(),
+    /** One verdict per setting group — required by the schema, so nothing is skipped. */
+    val review: Map<String, ReviewItem> = emptyMap(),
     /** Compound advice in plain words ("" = keep the current tyres). */
     val tyres: String = "",
     /** Short notes on the data's limits (e.g. "only 2 clean laps"). */
@@ -68,6 +70,27 @@ data class SetupCheck(
 ) {
     val gt7: Gt7Setting? get() = Gt7Setting.byId(setting)
     val axleEnum: Axle get() = runCatching { Axle.valueOf(axle.uppercase()) }.getOrDefault(Axle.NONE)
+}
+
+@Serializable
+data class ReviewItem(
+    /** CHANGE, KEEP, CHECK or NOT_ADJUSTABLE. */
+    val verdict: String = "KEEP",
+    val note: String = "",
+)
+
+/** The setting groups every report must give a verdict on, in GT7's order. */
+enum class ReviewGroup(val key: String, val title: String, val settings: List<Gt7Setting>) {
+    BODY_HEIGHT("bodyHeight", "Body Height Adjustment", listOf(Gt7Setting.BODY_HEIGHT)),
+    ANTI_ROLL_BAR("antiRollBar", "Anti-Roll Bar", listOf(Gt7Setting.ANTI_ROLL_BAR)),
+    DAMPING("damping", "Damping Ratio", listOf(Gt7Setting.DAMPING_COMPRESSION, Gt7Setting.DAMPING_EXPANSION)),
+    NATURAL_FREQUENCY("naturalFrequency", "Natural Frequency", listOf(Gt7Setting.NATURAL_FREQUENCY)),
+    CAMBER("camber", "Negative Camber Angle", listOf(Gt7Setting.NEGATIVE_CAMBER)),
+    TOE("toe", "Toe Angle", listOf(Gt7Setting.TOE_ANGLE)),
+    LSD("lsd", "Differential (LSD)", listOf(Gt7Setting.LSD_INITIAL, Gt7Setting.LSD_ACCEL, Gt7Setting.LSD_BRAKING)),
+    DOWNFORCE("downforce", "Downforce", listOf(Gt7Setting.DOWNFORCE)),
+    GEARING("gearing", "Gearing", listOf(Gt7Setting.TOP_SPEED, Gt7Setting.FINAL_GEAR, Gt7Setting.GEAR_1)),
+    BRAKE_BALANCE("brakeBalance", "Brake Balance", listOf(Gt7Setting.BRAKE_BALANCE)),
 }
 
 @Serializable
@@ -151,8 +174,16 @@ object ReportSchema {
             put("axle", enumStr(listOf("FRONT", "REAR", "NONE"), "FRONT/REAR for per-axle settings, NONE otherwise"))
             put("reason", str("Why it is right as it is, citing the data"))
         }
-        return obj(listOf("summary", "changes", "checks", "kept", "tyres", "driving", "caveats")) {
-            put("kept", arr(kept))
+        val item = obj(listOf("verdict", "note")) {
+            put("verdict", enumStr(listOf("CHANGE", "KEEP", "CHECK", "NOT_ADJUSTABLE"),
+                "CHANGE = in changes; KEEP = right as it is; CHECK = in checks; NOT_ADJUSTABLE = car can't change it"))
+            put("note", str("One sentence with the evidence from the data"))
+        }
+        val review = obj(ReviewGroup.entries.map { it.key }) {
+            ReviewGroup.entries.forEach { put(it.key, item) }
+        }
+        return obj(listOf("summary", "review", "changes", "checks", "tyres", "driving", "caveats")) {
+            put("review", review)
             put("tyres", str("Tyre compound advice using GT7's compound names (e.g. 'Racing: Medium'), with the evidence; empty string if the current tyres are right"))
             put("summary", str("One or two plain sentences: the main problem this session"))
             put("changes", arr(change))
@@ -217,8 +248,15 @@ fun EngineerReport.sanitised(sheet: SetupSheet?, measured: MeasuredSetup?): Engi
         if (sheet != null && !sheet.isAdjustable(s, ax)) return@mapNotNull null
         k.copy(setting = s.name, axle = ax.name)
     }
+    // A group this car can't adjust is NOT_ADJUSTABLE whatever the model said.
+    val fixedReview = ReviewGroup.entries.associate { g ->
+        val given = review[g.key] ?: ReviewItem(verdict = "KEEP", note = "")
+        val adjustable = sheet == null || g.settings.any { s -> s.axles.any { sheet.isAdjustable(s, it) } }
+        g.key to if (!adjustable) given.copy(verdict = "NOT_ADJUSTABLE") else given
+    }
     return copy(
         kept = keptReviewed,
+        review = fixedReview,
         changes = keptChanges.sortedBy { it.priority }.mapIndexed { i, c -> c.copy(priority = i + 1) },
         checks = keptChecks + demoted,
     )

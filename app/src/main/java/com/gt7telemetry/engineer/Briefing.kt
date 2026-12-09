@@ -57,11 +57,12 @@ object Briefing {
           direction and a concrete target. Never invent a current value.
         - Never recommend a setting listed as "Not adjustable".
         - At most 8 changes, ordered by how much they help; priority 1 = do it first.
-        - Review the WHOLE setup, not just the obvious problem. Every adjustable setting group —
-          Body Height Adjustment, Anti-Roll Bar, Damping Ratio (Compression/Expansion), Natural
-          Frequency, Negative Camber Angle, Toe Angle, the LSD settings, Downforce, gearing, Brake
-          Balance — must appear in "changes", "checks" or "kept". "kept" means you looked at it and
-          it is right for this car and track: say why in one sentence, citing the data.
+        - Review the WHOLE setup, not just the obvious problem: "review" has one entry per setting
+          group (Body Height, Anti-Roll Bar, Damping, Natural Frequency, Camber, Toe, LSD,
+          Downforce, Gearing, Brake Balance). For each give CHANGE (and put it in "changes"),
+          CHECK (and put it in "checks"), KEEP (right as it is) or NOT_ADJUSTABLE, with one
+          sentence of evidence. Camber and toe deserve a real look: judge them from the per-corner
+          balance (entry/mid/exit) and front/rear grip, not from tyre temperatures alone.
         - "why" must cite the data: numbers, and where on the lap by corner id and distance from
           the corner list (e.g. "C4 at 1.85 km: entry 212 km/h, apex 96 km/h, 0.8 s of coasting").
           Never refer to raw timestamps.
