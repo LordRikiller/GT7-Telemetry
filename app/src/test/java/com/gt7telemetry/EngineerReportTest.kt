@@ -189,4 +189,23 @@ class EngineerReportTest {
         assertEquals("NOT_ADJUSTABLE", r.review["downforce"]!!.verdict)
         assertEquals(com.gt7telemetry.engineer.ReviewGroup.entries.size, r.review.size)
     }
+
+    private fun lap(n: Int = 600, speed: (Int) -> Float = { 120f }, latG: (Int) -> Float = { 1f }, longG: (Int) -> Float = { 0f }) =
+        com.gt7telemetry.logger.RecordedLap(
+            lapNumber = 1, carOrdinal = 1, lapTimeS = 100.0, sampleCount = n,
+            t = FloatArray(n) { it / 60f }, speedKmh = FloatArray(n) { speed(it) }, throttlePct = FloatArray(n),
+            brakePct = FloatArray(n), steerDeg = FloatArray(n), rpm = FloatArray(n), gear = FloatArray(n) { 3f },
+            posX = FloatArray(n) { it.toFloat() }, posZ = FloatArray(n), latG = FloatArray(n) { latG(it) },
+            longG = FloatArray(n) { longG(it) }, clutchPct = FloatArray(n),
+        )
+
+    @Test
+    fun `a kerb spike is not an incident, a spin or a stop is`() {
+        val B = com.gt7telemetry.engineer.Briefing
+        assertFalse(B.isIncident(lap()))
+        assertFalse(B.isIncident(lap(latG = { if (it == 300) 6.4f else 1f })))          // one-sample kerb spike
+        assertFalse(B.isIncident(lap(longG = { if (it in 200..202) -6f else 0f })))    // wall brush, 3 samples
+        assertTrue(B.isIncident(lap(latG = { if (it in 300..330) 5f else 1f })))        // spinning: sustained
+        assertTrue(B.isIncident(lap(speed = { if (it == 400) 0f else 120f })))         // stopped on track
+    }
 }

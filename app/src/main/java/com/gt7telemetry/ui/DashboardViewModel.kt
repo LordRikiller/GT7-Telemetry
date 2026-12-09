@@ -229,6 +229,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
         _engineerState.value = EngineerState.Working
+        ReportStore.export("last_briefing.txt", Briefing.systemPrompt() + "\n\n===== USER MESSAGE =====\n\n" + briefing)
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 EngineerClient.ask(provider, key, model, Briefing.systemPrompt(), briefing, ReportSchema::schema)

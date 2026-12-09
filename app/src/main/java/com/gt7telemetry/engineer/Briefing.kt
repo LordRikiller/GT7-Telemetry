@@ -31,8 +31,25 @@ object Briefing {
     private const val INCIDENT_LAT_G = 4.0
     private const val INCIDENT_BRAKE_G = 4.5
 
-    fun isIncident(lap: RecordedLap): Boolean =
-        lap.lapTimeS <= 0 || lap.maxLatG > INCIDENT_LAT_G || lap.maxBrakingG > INCIDENT_BRAKE_G
+    /**
+     * A lap the setup analysis should ignore: no valid time, the car came to a
+     * stop, or a SUSTAINED load no grip-limited lap reaches (a spin or a real
+     * crash). A single spike — a kerb strike or a brush with the wall at 60 Hz —
+     * isn't enough: that flagged genuine fastest laps.
+     */
+    fun isIncident(lap: RecordedLap): Boolean {
+        if (lap.lapTimeS <= 0) return true
+        if (lap.sampleCount > 0 && lap.minSpeedKmh < STOPPED_KMH) return true
+        var over = 0
+        for (i in 0 until lap.sampleCount) {
+            if (abs(lap.latG[i]) > INCIDENT_LAT_G || -lap.longG[i] > INCIDENT_BRAKE_G) over++
+        }
+        return over >= INCIDENT_SAMPLES
+    }
+
+    private const val STOPPED_KMH = 3.0
+    /** ~0.1 s at the logger's 60 Hz. */
+    private const val INCIDENT_SAMPLES = 6
 
     private val RULES = """
         You are the race engineer for a driver in Gran Turismo 7 (GT7, PlayStation). You get real
