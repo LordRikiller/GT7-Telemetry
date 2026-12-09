@@ -21,6 +21,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -37,7 +38,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.gt7telemetry.TelemetryRepository
 import com.gt7telemetry.car.CarCatalog
 import com.gt7telemetry.car.SetupProbe
+import com.gt7telemetry.setup.Axle
+import com.gt7telemetry.setup.Gt7Section
+import com.gt7telemetry.setup.Gt7Setting
 import com.gt7telemetry.setup.SetupScan
+import com.gt7telemetry.setup.gameSays
+import com.gt7telemetry.setup.isAdjustable
+import com.gt7telemetry.setup.rangeFor
+import com.gt7telemetry.setup.valueOf
+import com.gt7telemetry.setup.withValue
 import com.gt7telemetry.setup.SetupSheet
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -100,6 +109,16 @@ fun SheetEditorScreen(
         Spacer(Modifier.height(10.dp))
 
         val d = draft
+        // Fill the drivetrain from telemetry once it's been measured for this car.
+        val probeNow = SetupProbe.setup.collectAsStateWithLifecycle().value
+        LaunchedEffect(probeNow?.drivetrain, d?.carOrdinal) {
+            val cur = draft ?: return@LaunchedEffect
+            val measured = probeNow?.takeIf { it.carOrdinal == cur.carOrdinal }?.drivetrain
+            if (cur.parts.drivetrain == SetupSheet.Drivetrain.UNKNOWN && measured != null &&
+                measured != SetupSheet.Drivetrain.UNKNOWN) {
+                draft = cur.copy(parts = cur.parts.copy(drivetrain = measured)); savedFlash = false; epoch++
+            }
+        }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
 
             // ---- Car ------------------------------------------------------
@@ -149,38 +168,88 @@ fun SheetEditorScreen(
                     },
                 )
 
+                // Sections and rows follow GT7's own Car Settings order. Every row is
+                // driven by the Gt7Setting catalogue, so a setting this car's GT7
+                // settings screen showed as fixed (via a scan) simply doesn't appear.
+                fun row(st: Gt7Setting) = @Composable { GameRow(st, d, epoch, ::update) }
+
+                // ---- Tyres (top of GT7's settings screen) -------------------
+                SheetCard("TYRES") {
+                    TyrePicker("Front", d.tyres.front) { c ->
+                        // Picking the front also sets the rear while they match — the usual case.
+                        val rear = if (d.tyres.rear == null || d.tyres.rear == d.tyres.front) c else d.tyres.rear
+                        update(d.copy(tyres = SetupSheet.Tyres(c, rear)))
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    TyrePicker("Rear", d.tyres.rear) { c -> update(d.copy(tyres = d.tyres.copy(rear = c))) }
+                }
+
                 // ---- Suspension --------------------------------------------
                 SheetCard("SUSPENSION") {
                     KindChips(SetupSheet.SuspensionKind.entries.map { it.label },
                         d.parts.suspension.ordinal) { i ->
                         update(d.copy(parts = d.parts.copy(suspension = SetupSheet.SuspensionKind.entries[i])))
                     }
-                    val s = d.parts.suspension
-                    if (s == SetupSheet.SuspensionKind.HEIGHT_ADJUSTABLE || s == SetupSheet.SuspensionKind.FULLY_CUSTOM) {
-                        FRRow("Body Height Adjustment (mm)", epoch, d.suspension.rideHeightF, d.suspension.rideHeightR) { f, r ->
-                            update(d.copy(suspension = d.suspension.copy(rideHeightF = f, rideHeightR = r)))
+                    FixedNote(d, Gt7Section.SUSPENSION)
+                    listOf(Gt7Setting.BODY_HEIGHT, Gt7Setting.ANTI_ROLL_BAR, Gt7Setting.DAMPING_COMPRESSION,
+                        Gt7Setting.DAMPING_EXPANSION, Gt7Setting.NATURAL_FREQUENCY, Gt7Setting.NEGATIVE_CAMBER,
+                        Gt7Setting.TOE_ANGLE).forEach { row(it)() }
+                }
+
+                // ---- Differential ------------------------------------------
+                SheetCard("DIFFERENTIAL GEAR") {
+                    val dt = d.parts.drivetrain
+                    Text(
+                        if (dt == SetupSheet.Drivetrain.UNKNOWN) "Drivetrain: not detected yet — drive a few laps and it's measured from wheel slip, or pick it:"
+                        else "Drivetrain: ${dt.label}",
+                        color = Palette.InkDim, fontSize = 12.sp,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    KindChips(listOf("RWD", "FWD", "AWD"),
+                        when (dt) { SetupSheet.Drivetrain.RWD -> 0; SetupSheet.Drivetrain.FWD -> 1; SetupSheet.Drivetrain.AWD -> 2; else -> -1 }) { i ->
+                        update(d.copy(parts = d.parts.copy(drivetrain = listOf(
+                            SetupSheet.Drivetrain.RWD, SetupSheet.Drivetrain.FWD, SetupSheet.Drivetrain.AWD)[i])))
+                    }
+                    KindChips(SetupSheet.DiffKind.entries.map { it.label },
+                        d.parts.differential.ordinal) { i ->
+                        update(d.copy(parts = d.parts.copy(differential = SetupSheet.DiffKind.entries[i])))
+                    }
+                    FixedNote(d, Gt7Section.DIFFERENTIAL)
+                    // A two-wheel-drive car only has the driven axle's LSD (GT7 greys the other out).
+                    listOf(Gt7Setting.LSD_INITIAL, Gt7Setting.LSD_ACCEL, Gt7Setting.LSD_BRAKING,
+                        Gt7Setting.TORQUE_DISTRIBUTION).forEach { row(it)() }
+                }
+
+                // ---- Aero --------------------------------------------------
+                SheetCard("AERODYNAMICS") {
+                    val aeroFixed = Axle.entries.filter { it != Axle.NONE }.all { d.gameSays(Gt7Setting.DOWNFORCE, it) == false }
+                    if (!aeroFixed) {
+                        ToggleRow("Front downforce adjustable", d.parts.frontAero) {
+                            update(d.copy(parts = d.parts.copy(frontAero = it)))
+                        }
+                        ToggleRow("Rear wing fitted", d.parts.rearWing) {
+                            update(d.copy(parts = d.parts.copy(rearWing = it)))
                         }
                     }
-                    if (s == SetupSheet.SuspensionKind.FULLY_CUSTOM) {
-                        FRRow("Natural Frequency (Hz)", epoch, d.suspension.freqF, d.suspension.freqR) { f, r ->
-                            update(d.copy(suspension = d.suspension.copy(freqF = f, freqR = r)))
-                        }
-                        FRRowInt("Anti-Roll Bar (Lv 1–10)", epoch, d.suspension.arbF, d.suspension.arbR) { f, r ->
-                            update(d.copy(suspension = d.suspension.copy(arbF = f, arbR = r)))
-                        }
-                        FRRowInt("Damping Ratio (Compression) %", epoch, d.suspension.compF, d.suspension.compR) { f, r ->
-                            update(d.copy(suspension = d.suspension.copy(compF = f, compR = r)))
-                        }
-                        FRRowInt("Damping Ratio (Expansion) %", epoch, d.suspension.extF, d.suspension.extR) { f, r ->
-                            update(d.copy(suspension = d.suspension.copy(extF = f, extR = r)))
-                        }
-                        FRRow("Negative Camber Angle (°)", epoch, d.suspension.camberF, d.suspension.camberR) { f, r ->
-                            update(d.copy(suspension = d.suspension.copy(camberF = f, camberR = r)))
-                        }
-                        FRRow("Toe Angle (° · − out / + in)", epoch, d.suspension.toeF, d.suspension.toeR) { f, r ->
-                            update(d.copy(suspension = d.suspension.copy(toeF = f, toeR = r)))
-                        }
+                    FixedNote(d, Gt7Section.AERODYNAMICS)
+                    row(Gt7Setting.DOWNFORCE)()
+                }
+
+                // ---- ECU · Performance Adjustment -------------------------
+                SheetCard("ECU · PERFORMANCE ADJUSTMENT") {
+                    KindChips(SetupSheet.ForcedInduction.entries.map { it.label },
+                        d.parts.forcedInduction.ordinal) { i ->
+                        update(d.copy(parts = d.parts.copy(forcedInduction = SetupSheet.ForcedInduction.entries[i])))
                     }
+                    ToggleRow("ECU / power restrictor fitted", d.parts.ecuTuned) {
+                        update(d.copy(parts = d.parts.copy(ecuTuned = it)))
+                    }
+                    ToggleRow("Ballast fitted", d.parts.ballastFitted) {
+                        update(d.copy(parts = d.parts.copy(ballastFitted = it)))
+                    }
+                    FixedNote(d, Gt7Section.ECU); FixedNote(d, Gt7Section.PERFORMANCE)
+                    listOf(Gt7Setting.ECU_OUTPUT, Gt7Setting.BALLAST, Gt7Setting.BALLAST_POSITION,
+                        Gt7Setting.POWER_RESTRICTOR).forEach { row(it)() }
                 }
 
                 // ---- Transmission ------------------------------------------
@@ -189,9 +258,8 @@ fun SheetEditorScreen(
                         d.parts.transmission.ordinal) { i ->
                         update(d.copy(parts = d.parts.copy(transmission = SetupSheet.TransmissionKind.entries[i])))
                     }
-                    val custom = d.parts.transmission == SetupSheet.TransmissionKind.FULLY_CUSTOM ||
-                        d.parts.transmission == SetupSheet.TransmissionKind.FULLY_CUSTOM_RACING
-                    if (custom) {
+                    FixedNote(d, Gt7Section.TRANSMISSION)
+                    if (d.isAdjustable(Gt7Setting.FINAL_GEAR)) {
                         val probe = SetupProbe.setup.collectAsStateWithLifecycle().value
                         if (probe != null && probe.carOrdinal == d.carOrdinal &&
                             probe.gearRatios.any { it > 0.05 }
@@ -210,92 +278,12 @@ fun SheetEditorScreen(
                             }
                             Spacer(Modifier.height(6.dp))
                         }
-                        FRRow("Final Gear / Top Speed (km/h)", epoch,
-                            d.transmission.finalDrive, d.transmission.topSpeedKmh?.toDouble(),
-                            labels = "FINAL GEAR" to "TOP SPEED") { f, r ->
-                            update(d.copy(transmission = d.transmission.copy(
-                                finalDrive = f, topSpeedKmh = r?.toInt())))
-                        }
-                        // Gears, two per row.
-                        for (g in 0 until 8 step 2) {
-                            FRRow("${ordinal(g + 1)} / ${ordinal(g + 2)} Gear", epoch,
-                                d.transmission.gears.getOrNull(g), d.transmission.gears.getOrNull(g + 1),
-                                labels = "${g + 1}" to "${g + 2}") { a, b ->
-                                val gears = d.transmission.gears.toMutableList()
-                                while (gears.size < 8) gears.add(null)
-                                gears[g] = a; gears[g + 1] = b
-                                update(d.copy(transmission = d.transmission.copy(gears = gears)))
-                            }
-                        }
                     }
-                }
-
-                // ---- Differential ------------------------------------------
-                SheetCard("DIFFERENTIAL GEAR") {
-                    KindChips(SetupSheet.DiffKind.entries.map { it.label },
-                        d.parts.differential.ordinal) { i ->
-                        update(d.copy(parts = d.parts.copy(differential = SetupSheet.DiffKind.entries[i])))
-                    }
-                    if (d.parts.differential != SetupSheet.DiffKind.STOCK) {
-                        FRRowInt("Initial Torque", epoch, d.differential.initialF, d.differential.initialR) { f, r ->
-                            update(d.copy(differential = d.differential.copy(initialF = f, initialR = r)))
-                        }
-                        FRRowInt("Acceleration Sensitivity", epoch, d.differential.accelF, d.differential.accelR) { f, r ->
-                            update(d.copy(differential = d.differential.copy(accelF = f, accelR = r)))
-                        }
-                        FRRowInt("Braking Sensitivity", epoch, d.differential.brakeF, d.differential.brakeR) { f, r ->
-                            update(d.copy(differential = d.differential.copy(brakeF = f, brakeR = r)))
-                        }
-                        TextRow("Front/Rear Torque Distribution (AWD, e.g. 30:70)", epoch, d.differential.frontRearSplit ?: "") {
-                            update(d.copy(differential = d.differential.copy(frontRearSplit = it.ifBlank { null })))
-                        }
-                    }
-                }
-
-                // ---- Aero --------------------------------------------------
-                SheetCard("AERODYNAMICS") {
-                    ToggleRow("Front downforce adjustable", d.parts.frontAero) {
-                        update(d.copy(parts = d.parts.copy(frontAero = it)))
-                    }
-                    ToggleRow("Rear wing fitted", d.parts.rearWing) {
-                        update(d.copy(parts = d.parts.copy(rearWing = it)))
-                    }
-                    if (d.parts.frontAero || d.parts.rearWing) {
-                        FRRowInt("Downforce", epoch,
-                            if (d.parts.frontAero) d.aero.front else null,
-                            if (d.parts.rearWing) d.aero.rear else null) { f, r ->
-                            update(d.copy(aero = d.aero.copy(
-                                front = if (d.parts.frontAero) f else d.aero.front,
-                                rear = if (d.parts.rearWing) r else d.aero.rear)))
-                        }
-                    }
-                }
-
-                // ---- Power / weight ---------------------------------------
-                SheetCard("POWER & WEIGHT") {
-                    KindChips(SetupSheet.ForcedInduction.entries.map { it.label },
-                        d.parts.forcedInduction.ordinal) { i ->
-                        update(d.copy(parts = d.parts.copy(forcedInduction = SetupSheet.ForcedInduction.entries[i])))
-                    }
-                    ToggleRow("ECU / power restrictor fitted", d.parts.ecuTuned) {
-                        update(d.copy(parts = d.parts.copy(ecuTuned = it)))
-                    }
-                    if (d.parts.ecuTuned) {
-                        FRRowInt("ECU Output Adjustment / Power Restrictor (%)", epoch, d.power.ecuOutputPct, d.power.powerRestrictorPct,
-                            labels = "ECU" to "RESTRICTOR") { f, r ->
-                            update(d.copy(power = d.power.copy(ecuOutputPct = f, powerRestrictorPct = r)))
-                        }
-                    }
-                    ToggleRow("Ballast fitted", d.parts.ballastFitted) {
-                        update(d.copy(parts = d.parts.copy(ballastFitted = it)))
-                    }
-                    if (d.parts.ballastFitted) {
-                        FRRowInt("Ballast (kg) / Ballast Positioning (−50 F … +50 R)", epoch,
-                            d.power.ballastKg, d.power.ballastPosition,
-                            labels = "KG" to "POS") { f, r ->
-                            update(d.copy(power = d.power.copy(ballastKg = f, ballastPosition = r)))
-                        }
-                    }
+                    row(Gt7Setting.TOP_SPEED)()
+                    // Gears two per row, then the Final Gear — GT7's order.
+                    val gears = Gt7Setting.entries.filter { it.gearIndex != null }
+                    gears.chunked(2).forEach { (a, b) -> GearPair(a, b, d, epoch, ::update) }
+                    row(Gt7Setting.FINAL_GEAR)()
                 }
 
                 // ---- Brakes ------------------------------------------------
@@ -303,20 +291,13 @@ fun SheetEditorScreen(
                     ToggleRow("Brake balance controller fitted", d.parts.brakeBalanceController) {
                         update(d.copy(parts = d.parts.copy(brakeBalanceController = it)))
                     }
-                    if (d.parts.brakeBalanceController) {
-                        FRRowInt("Brake Balance (−5 front … +5 rear)", epoch, d.brakes.balance, null,
-                            labels = "BAL" to "") { f, _ ->
-                            update(d.copy(brakes = d.brakes.copy(balance = f)))
-                        }
-                    }
+                    FixedNote(d, Gt7Section.BRAKES)
+                    row(Gt7Setting.BRAKE_BALANCE)()
                 }
 
                 // ---- Driving assists ---------------------------------------
                 SheetCard("DRIVING ASSISTS") {
-                    FRRowInt("Traction Control (0 off … 5)", epoch, d.assists.tractionControl, null,
-                        labels = "TC" to "") { f, _ ->
-                        update(d.copy(assists = d.assists.copy(tractionControl = f)))
-                    }
+                    row(Gt7Setting.TRACTION_CONTROL)()
                 }
 
                 // ---- Notes -------------------------------------------------
@@ -335,6 +316,99 @@ fun SheetEditorScreen(
         onDismiss = { showPicker = false },
         onPick = { ordinal -> showPicker = false; switchCar(ordinal) },
     )
+}
+
+/** GT7's compounds as a compact grid: Comfort / Sports / Racing × Hard Medium Soft, then the specials. */
+@Composable
+private fun TyrePicker(axle: String, selected: SetupSheet.TyreCompound?, onPick: (SetupSheet.TyreCompound) -> Unit) {
+    Text(axle, color = Palette.InkDim, fontSize = 11.sp)
+    Spacer(Modifier.height(3.dp))
+    val rows = listOf(
+        "Comfort" to listOf(SetupSheet.TyreCompound.COMFORT_HARD, SetupSheet.TyreCompound.COMFORT_MEDIUM, SetupSheet.TyreCompound.COMFORT_SOFT),
+        "Sports" to listOf(SetupSheet.TyreCompound.SPORTS_HARD, SetupSheet.TyreCompound.SPORTS_MEDIUM, SetupSheet.TyreCompound.SPORTS_SOFT),
+        "Racing" to listOf(SetupSheet.TyreCompound.RACING_HARD, SetupSheet.TyreCompound.RACING_MEDIUM, SetupSheet.TyreCompound.RACING_SOFT),
+        "Other" to listOf(SetupSheet.TyreCompound.INTERMEDIATE, SetupSheet.TyreCompound.HEAVY_WET, SetupSheet.TyreCompound.DIRT),
+    )
+    rows.forEach { (group, compounds) ->
+        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(group, color = Palette.InkMute, fontSize = 11.sp, modifier = Modifier.width(64.dp))
+            compounds.forEach { c ->
+                val isSel = c == selected
+                Row(
+                    Modifier.weight(1f).padding(horizontal = 2.dp)
+                        .background(if (isSel) Palette.Amber.copy(alpha = 0.18f) else Palette.Carbon2, RoundedCornerShape(6.dp))
+                        .clickable { onPick(c) }.padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Text(if (group == "Other") c.label else c.label.substringAfter(": "),
+                        color = if (isSel) Palette.Amber else Palette.Ink, fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+/** Short field label for a single-value setting. */
+private fun shortLabel(s: Gt7Setting): String = when (s) {
+    Gt7Setting.TOP_SPEED -> "KM/H"
+    Gt7Setting.FINAL_GEAR -> "FINAL GEAR"
+    Gt7Setting.TORQUE_DISTRIBUTION -> "FRONT %"
+    Gt7Setting.TRACTION_CONTROL -> "TC"
+    else -> s.unit.ifEmpty { "VALUE" }.uppercase()
+}
+
+/** Writes a value without flipping part chips (the row is only shown when the part allows it). */
+private fun SetupSheet.typed(s: Gt7Setting, axle: Axle, v: Double?): SetupSheet =
+    withValue(s, axle, v).copy(parts = parts)
+
+/**
+ * One GT7 setting as a row: its GT7 name and unit, this car's range when a
+ * scan saw it, and a field per axle the car can actually adjust.
+ */
+@Composable
+private fun GameRow(s: Gt7Setting, d: SetupSheet, epoch: Int, update: (SetupSheet) -> Unit) {
+    val axles = s.axles.filter { d.isAdjustable(s, it) }
+    if (axles.isEmpty()) return
+    val unit = when (s) {
+        Gt7Setting.ANTI_ROLL_BAR -> "Lv"
+        Gt7Setting.TORQUE_DISTRIBUTION -> "front %, e.g. 30 = 30:70"
+        else -> s.unit
+    }
+    val range = axles.firstNotNullOfOrNull { d.rangeFor(s, it) }
+    val label = s.gt7Name + (if (unit.isNotEmpty()) " ($unit)" else "") +
+        (range?.let { " · range ${s.formatValue(it.min)}–${s.formatValue(it.max)}" } ?: "")
+    fun fieldLabel(a: Axle) = when (a) { Axle.FRONT -> "F"; Axle.REAR -> "R"; Axle.NONE -> shortLabel(s) }
+    val first = axles[0]
+    val second = axles.getOrNull(1)
+    FRRow(label, epoch, d.valueOf(s, first), second?.let { d.valueOf(s, it) },
+        labels = fieldLabel(first) to (second?.let { fieldLabel(it) } ?: "")) { a, b ->
+        var n = d.typed(s, first, a)
+        if (second != null) n = n.typed(s, second, b)
+        update(n)
+    }
+}
+
+/** Two gears side by side (each only if this car has it adjustable). */
+@Composable
+private fun GearPair(a: Gt7Setting, b: Gt7Setting, d: SetupSheet, epoch: Int, update: (SetupSheet) -> Unit) {
+    val showA = d.isAdjustable(a); val showB = d.isAdjustable(b)
+    if (!showA && !showB) return
+    if (!showB) { GameRow(a, d, epoch, update); return }
+    FRRow("${a.gt7Name} / ${b.gt7Name}", epoch, d.valueOf(a, Axle.NONE), d.valueOf(b, Axle.NONE),
+        labels = a.gt7Name.substringBefore(' ') to b.gt7Name.substringBefore(' ')) { x, y ->
+        update(d.typed(a, Axle.NONE, x).typed(b, Axle.NONE, y))
+    }
+}
+
+/** "Fixed on this car" — settings GT7 showed greyed out, so they're hidden. */
+@Composable
+private fun FixedNote(d: SetupSheet, section: Gt7Section) {
+    val fixed = Gt7Setting.entries.filter { it.section == section }
+        .flatMap { s -> s.axles.filter { d.gameSays(s, it) == false }.map { s.label(it) } }
+    if (fixed.isEmpty()) return
+    Text("Fixed on this car (from its GT7 settings screen): ${fixed.joinToString(", ")}",
+        color = Palette.InkDim, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(vertical = 4.dp))
 }
 
 private fun ordinal(n: Int): String = n.toString() + when {
@@ -412,7 +486,8 @@ private fun ScanCard(
         }
         lastScan?.let { a ->
             Spacer(Modifier.height(10.dp))
-            Text("Read ${a.changed.size} value${if (a.changed.size == 1) "" else "s"} — check them below, then SAVE.",
+            val tyreText = if (a.tyresRead > 0) " and the tyres" else ""
+            Text("Read ${a.changed.size} value${if (a.changed.size == 1) "" else "s"}$tyreText — check them below, then SAVE.",
                 color = Palette.Good, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             a.unreadableNotes.forEach {
                 Text("Couldn't read: $it", color = Palette.Amber, fontSize = 12.sp, lineHeight = 17.sp)

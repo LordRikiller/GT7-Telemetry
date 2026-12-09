@@ -79,8 +79,6 @@ enum class Gt7Setting(
 
     TOP_SPEED(Gt7Section.TRANSMISSION, "Top Speed (Automatically Adjusts Gear Ratio)", false, "km/h", 0, 100.0, 500.0,
         "moving it re-spreads every gear"),
-    FINAL_GEAR(Gt7Section.TRANSMISSION, "Final Gear", false, "", 3, 1.0, 10.0,
-        "higher number = shorter gearing"),
     GEAR_1(Gt7Section.TRANSMISSION, "1st Gear", false, "", 3, 0.3, 6.0),
     GEAR_2(Gt7Section.TRANSMISSION, "2nd Gear", false, "", 3, 0.3, 6.0),
     GEAR_3(Gt7Section.TRANSMISSION, "3rd Gear", false, "", 3, 0.3, 6.0),
@@ -89,6 +87,8 @@ enum class Gt7Setting(
     GEAR_6(Gt7Section.TRANSMISSION, "6th Gear", false, "", 3, 0.3, 6.0),
     GEAR_7(Gt7Section.TRANSMISSION, "7th Gear", false, "", 3, 0.3, 6.0),
     GEAR_8(Gt7Section.TRANSMISSION, "8th Gear", false, "", 3, 0.3, 6.0),
+    FINAL_GEAR(Gt7Section.TRANSMISSION, "Final Gear", false, "", 3, 1.0, 10.0,
+        "higher number = shorter gearing"),
 
     BRAKE_BALANCE(Gt7Section.BRAKES, "Brake Balance", false, "", 0, -5.0, 5.0,
         "−5 = more front … +5 = more rear"),
@@ -255,17 +255,43 @@ fun SetupSheet.withValue(s: Gt7Setting, axle: Axle, v: Double?): SetupSheet {
     }
 }
 
+/** Clears a value without touching parts (withValue(null) would mark the part fitted). */
+fun SetupSheet.withoutValue(s: Gt7Setting, axle: Axle): SetupSheet {
+    if (valueOf(s, axle) == null) return this
+    return withValue(s, axle, null).copy(parts = parts)
+}
+
 private fun customTransmission(p: SetupSheet.Parts) =
     if (p.transmission == SetupSheet.TransmissionKind.STOCK || p.transmission == SetupSheet.TransmissionKind.SPORTS)
         p.copy(transmission = SetupSheet.TransmissionKind.FULLY_CUSTOM) else p
 
+/** Key for per-car facts about one setting on one axle ("DOWNFORCE:FRONT"). */
+fun settingKey(s: Gt7Setting, axle: Axle): String = "${s.name}:${axle.name}"
+
 /**
- * Whether the fitted parts expose [s] on GT7's settings sheet — the same
- * gating as the game's tuning shop. Values left behind after a part is
- * downgraded stay hidden. (Writing a value with [withValue] marks its part
- * fitted, so scanned or applied values always pass.)
+ * What GT7's own settings screen said about this setting on this car:
+ * true = adjustable, false = shown but greyed out / fixed, null = never seen
+ * (the page wasn't photographed). The game is the only source that knows
+ * which parts a particular car can take, so this beats every heuristic.
  */
-fun SetupSheet.isAdjustable(s: Gt7Setting): Boolean {
+fun SetupSheet.gameSays(s: Gt7Setting, axle: Axle): Boolean? = availability[settingKey(s, axle)]
+
+/** The setting's legal range on THIS car, when a photo showed it. */
+fun SetupSheet.rangeFor(s: Gt7Setting, axle: Axle): SetupSheet.Range? = ranges[settingKey(s, axle)]
+
+/** Snap to GT7's step, then clamp to this car's range if known (else GT7's widest limits). */
+fun SetupSheet.clampFor(s: Gt7Setting, axle: Axle, v: Double): Double {
+    val snapped = s.normalise(v)
+    val r = rangeFor(s, axle) ?: return snapped
+    return snapped.coerceIn(r.min, r.max)
+}
+
+/**
+ * The tuning-shop rule of thumb, used only where the game hasn't told us:
+ * which settings the declared parts unlock. Values left behind after a part
+ * is downgraded stay hidden.
+ */
+private fun SetupSheet.partsAllow(s: Gt7Setting): Boolean {
     val p = parts
     return when (s.section) {
         Gt7Section.SUSPENSION -> when (s) {
@@ -273,10 +299,12 @@ fun SetupSheet.isAdjustable(s: Gt7Setting): Boolean {
                 p.suspension == SetupSheet.SuspensionKind.FULLY_CUSTOM
             else -> p.suspension == SetupSheet.SuspensionKind.FULLY_CUSTOM
         }
-        // AWD torque split has no part of its own — it exists when the car is AWD,
-        // which only a value read from the car's settings screen tells us.
-        Gt7Section.DIFFERENTIAL -> if (s == Gt7Setting.TORQUE_DISTRIBUTION) valueOf(s, Axle.NONE) != null
-            else p.differential != SetupSheet.DiffKind.STOCK
+        // AWD torque split has no part of its own — it exists when the car is AWD.
+        Gt7Section.DIFFERENTIAL -> if (s == Gt7Setting.TORQUE_DISTRIBUTION) when (p.drivetrain) {
+                SetupSheet.Drivetrain.AWD -> true
+                SetupSheet.Drivetrain.UNKNOWN -> valueOf(s, Axle.NONE) != null
+                else -> false
+            } else p.differential != SetupSheet.DiffKind.STOCK
         Gt7Section.AERODYNAMICS -> p.frontAero || p.rearWing
         Gt7Section.ECU -> p.ecuTuned
         Gt7Section.PERFORMANCE -> if (s == Gt7Setting.POWER_RESTRICTOR) p.ecuTuned else p.ballastFitted
@@ -286,6 +314,22 @@ fun SetupSheet.isAdjustable(s: Gt7Setting): Boolean {
         Gt7Section.ASSISTS -> true
     }
 }
+
+/**
+ * Whether [s] can be changed on [axle] of this car. GT7's own settings
+ * screen (via a scan) decides when it has been seen; otherwise the fitted
+ * parts decide, and a two-wheel-drive car only has its driven axle's LSD.
+ */
+fun SetupSheet.isAdjustable(s: Gt7Setting, axle: Axle): Boolean {
+    gameSays(s, axle)?.let { return it }
+    if (!partsAllow(s)) return false
+    if (s == Gt7Setting.DOWNFORCE) return if (axle == Axle.FRONT) parts.frontAero else parts.rearWing
+    return s.section != Gt7Section.DIFFERENTIAL || s == Gt7Setting.TORQUE_DISTRIBUTION ||
+        parts.drivetrain.drives(axle)
+}
+
+/** Adjustable on at least one axle. */
+fun SetupSheet.isAdjustable(s: Gt7Setting): Boolean = s.axles.any { isAdjustable(s, it) }
 
 /** Number of individual values (counting front and rear separately) filled in. */
 val SetupSheet.knownValueCount: Int

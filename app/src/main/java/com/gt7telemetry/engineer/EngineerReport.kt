@@ -4,6 +4,8 @@ import com.gt7telemetry.car.MeasuredSetup
 import com.gt7telemetry.setup.Axle
 import com.gt7telemetry.setup.Gt7Setting
 import com.gt7telemetry.setup.SetupSheet
+import com.gt7telemetry.setup.clampFor
+import com.gt7telemetry.setup.isAdjustable
 import com.gt7telemetry.setup.valueOf
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -30,6 +32,8 @@ data class EngineerReport(
     /** Settings worth adjusting whose current value the app doesn't know. */
     val checks: List<SetupCheck> = emptyList(),
     val driving: List<DrivingNote> = emptyList(),
+    /** Compound advice in plain words ("" = keep the current tyres). */
+    val tyres: String = "",
     /** Short notes on the data's limits (e.g. "only 2 clean laps"). */
     val caveats: List<String> = emptyList(),
 )
@@ -130,7 +134,8 @@ object ReportSchema {
             put("issue", str("What the data shows the driver doing"))
             put("fix", str("What to do differently"))
         }
-        return obj(listOf("summary", "changes", "checks", "driving", "caveats")) {
+        return obj(listOf("summary", "changes", "checks", "tyres", "driving", "caveats")) {
+            put("tyres", str("Tyre compound advice using GT7's compound names (e.g. 'Racing: Medium'), with the evidence; empty string if the current tyres are right"))
             put("summary", str("One or two plain sentences: the main problem this session"))
             put("changes", arr(change))
             put("checks", arr(check))
@@ -165,7 +170,10 @@ fun EngineerReport.sanitised(sheet: SetupSheet?, measured: MeasuredSetup?): Engi
     for (c in changes) {
         val s = c.gt7 ?: continue
         val axle = fixAxle(s, c.axleEnum)
-        val recommended = s.normalise(c.recommended)
+        // Never advise a setting the car doesn't have (part not fitted, undriven LSD axle).
+        if (sheet != null && !sheet.isAdjustable(s, axle)) continue
+        // Clamp to this car's own range when a scan saw it, else GT7's widest limits.
+        val recommended = sheet?.clampFor(s, axle, c.recommended) ?: s.normalise(c.recommended)
         val known = knownCurrent(s, axle, sheet, measured)
         if (known == null) {
             demoted += SetupCheck(
@@ -181,6 +189,7 @@ fun EngineerReport.sanitised(sheet: SetupSheet?, measured: MeasuredSetup?): Engi
     }
     val keptChecks = checks.mapNotNull { k ->
         val s = k.gt7 ?: return@mapNotNull null
+        if (sheet != null && !sheet.isAdjustable(s, fixAxle(s, k.axleEnum))) return@mapNotNull null
         k.copy(setting = s.name, axle = fixAxle(s, k.axleEnum).name,
             direction = k.direction.uppercase().takeIf { it in setOf("RAISE", "LOWER", "VERIFY") } ?: "VERIFY")
     }

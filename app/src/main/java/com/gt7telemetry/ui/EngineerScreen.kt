@@ -135,6 +135,7 @@ private fun StartView(
                         Text(carName ?: "Unknown car", color = Palette.Paint, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                         Text(listOfNotNull(
                             track ?: "Track not named",
+                            sheet?.tyres?.text,
                             best?.trackLengthM?.takeIf { it > 100 }?.let { String.format(Locale.US, "%.2f km", it / 1000) },
                         ).joinToString(" · "), color = Palette.InkDim, fontSize = 13.sp)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -296,6 +297,13 @@ private fun ReportView(
                 if (i == 0) SectionHeading("DO THIS FIRST", Palette.Amber)
                 if (i == 1) SectionHeading("THEN")
                 ChangeCard(c, first = i == 0, applied = i in saved.applied) { viewModel.applyChange(i) }
+            }
+
+            if (rep.tyres.isNotBlank()) {
+                SectionHeading("TYRES")
+                Card(Modifier.fillMaxWidth()) {
+                    Text(rep.tyres, color = Palette.Paint, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.padding(14.dp))
+                }
             }
 
             if (rep.checks.isNotEmpty()) {
@@ -472,6 +480,7 @@ private fun reportAsText(s: SavedReport): String = buildString {
             if (c.effect.isNotBlank()) appendLine("   You'll feel: ${c.effect}")
         }
     }
+    if (r.tyres.isNotBlank()) { appendLine(); appendLine("TYRES"); appendLine(r.tyres) }
     if (r.checks.isNotEmpty()) {
         appendLine(); appendLine("CHECK IN GT7")
         r.checks.forEach { k ->

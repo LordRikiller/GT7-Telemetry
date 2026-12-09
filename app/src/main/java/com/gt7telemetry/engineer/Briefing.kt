@@ -70,7 +70,10 @@ object Briefing {
         - Laps flagged INCIDENT are spins, crashes or wall contact: ignore them for setup and use
           them only to say where the driver got caught out.
         - Tyre temperatures are surface temperatures from the stream; GT7 broadcasts neither tyre
-          wear nor compound (the compound is the driver's declaration).
+          wear nor compound. The compound comes from the setup sheet (read off GT7's settings
+          screen) or the driver's declaration — judge temperatures against that compound, and put
+          any compound recommendation in "tyres" using GT7's names (Comfort/Sports/Racing:
+          Hard/Medium/Soft, Intermediate, Heavy Wet, Dirt).
 
         Write plain sentences in every string: no markdown, no bullet characters, no headings.
         Use Australian English.
@@ -111,8 +114,13 @@ object Briefing {
 
         appendLine("# Session")
         appendLine("- Car: ${carName ?: "Unknown car"}")
-        val tyres = laps.lastOrNull { it.tyres.isNotBlank() }?.tyres
-        appendLine("- Tyres (driver-declared): ${tyres ?: "not declared"}")
+        val sheetTyres = sheet?.tyres?.text
+        val declared = laps.lastOrNull { it.tyres.isNotBlank() }?.tyres
+        appendLine("- Tyres: " + when {
+            sheetTyres != null -> "$sheetTyres (from the setup sheet)"
+            declared != null -> "$declared (driver-declared)"
+            else -> "not known — say which compound you'd use and why"
+        })
         appendLine("- Track: ${trackName ?: "not identified (GT7 doesn't broadcast the track name)"}")
         best?.takeIf { it.trackLengthM > 100 }?.let { b ->
             appendLine("- Measured lap length: ${"%.2f".fmt(b.trackLengthM / 1000.0)} km")

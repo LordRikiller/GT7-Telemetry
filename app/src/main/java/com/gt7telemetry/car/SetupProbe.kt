@@ -1,6 +1,7 @@
 package com.gt7telemetry.car
 
 import com.gt7telemetry.Frame
+import com.gt7telemetry.setup.SetupSheet
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -53,6 +54,8 @@ data class MeasuredSetup(
     /** Driver aids observed active at least once. */
     val tcsSeen: Boolean,
     val asmSeen: Boolean,
+    /** Driven wheels, measured from slip under throttle (UNKNOWN until enough samples). */
+    val drivetrain: SetupSheet.Drivetrain = SetupSheet.Drivetrain.UNKNOWN,
 )
 
 /**
@@ -93,6 +96,9 @@ object SetupProbe {
     private var maxSpeed = 0.0
     private var tcsSeen = false
     private var asmSeen = false
+    private var driveSamples = 0
+    private var frontDrivenSamples = 0
+    private var rearDrivenSamples = 0
 
     fun feed(f: Frame) {
         if (f.carOrdinal != carOrdinal) reset(f.carOrdinal)
@@ -127,6 +133,17 @@ object SetupProbe {
                 if (samples.size < MAX_RATIO_SAMPLES)
                     samples.add(f.rpm * 2.0 * Math.PI / 60.0 / wheelRadS)
             }
+        }
+
+        // Drivetrain: under real throttle in a low gear, a driven tyre turns
+        // measurably faster than the road (slip ratio > 1) while an undriven
+        // one just rolls (≈ 1.00). Count which axle shows it.
+        if (g in 1..3 && f.throttlePct > 70 && f.clutchEngagement > 0.95 && speedMs > 4) {
+            val front = (f.slipRatio[0] + f.slipRatio[1]) / 2
+            val rear = (f.slipRatio[2] + f.slipRatio[3]) / 2
+            driveSamples++
+            if (front > DRIVEN_SLIP) frontDrivenSamples++
+            if (rear > DRIVEN_SLIP) rearDrivenSamples++
         }
 
         // Ride height: static at standstill; minimum under load when moving.
@@ -166,7 +183,24 @@ object SetupProbe {
         suspMax = DoubleArray(4) { -Double.MAX_VALUE }
         maxBoost = 0.0; maxOilPressure = 0.0; maxSpeed = 0.0
         tcsSeen = false; asmSeen = false
+        driveSamples = 0; frontDrivenSamples = 0; rearDrivenSamples = 0
         _setup.value = null
+    }
+
+    private const val DRIVEN_SLIP = 1.015
+    private const val MIN_DRIVE_SAMPLES = 60
+
+    /** Decide only when one pattern clearly dominates; otherwise stay UNKNOWN. */
+    internal fun classifyDrivetrain(samples: Int, frontDriven: Int, rearDriven: Int): SetupSheet.Drivetrain {
+        if (samples < MIN_DRIVE_SAMPLES) return SetupSheet.Drivetrain.UNKNOWN
+        val f = frontDriven.toDouble() / samples
+        val r = rearDriven.toDouble() / samples
+        return when {
+            f > 0.25 && r > 0.25 -> SetupSheet.Drivetrain.AWD
+            r > 0.25 && f < 0.05 -> SetupSheet.Drivetrain.RWD
+            f > 0.25 && r < 0.05 -> SetupSheet.Drivetrain.FWD
+            else -> SetupSheet.Drivetrain.UNKNOWN
+        }
     }
 
     private fun median(xs: List<Double>): Double? =
@@ -212,6 +246,7 @@ object SetupProbe {
             maxSpeedSeenKmh = maxSpeed,
             tcsSeen = tcsSeen,
             asmSeen = asmSeen,
+            drivetrain = classifyDrivetrain(driveSamples, frontDrivenSamples, rearDrivenSamples),
         )
     }
 }

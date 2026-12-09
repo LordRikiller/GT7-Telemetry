@@ -8,6 +8,7 @@ import com.gt7telemetry.setup.Axle
 import com.gt7telemetry.setup.Gt7Setting
 import com.gt7telemetry.setup.SetupScan
 import com.gt7telemetry.setup.SetupSheet
+import com.gt7telemetry.setup.isAdjustable
 import com.gt7telemetry.setup.valueOf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -35,9 +36,10 @@ class EngineerReportTest {
 
     @Test
     fun `unknown current value is demoted to a check`() {
+        val lsd = sheet.copy(parts = sheet.parts.copy(differential = SetupSheet.DiffKind.FULLY_CUSTOM))
         val r = EngineerReport(changes = listOf(
             SetupChange(priority = 1, setting = "LSD_ACCEL", axle = "REAR", current = 20.0, recommended = 28.0),
-        )).sanitised(sheet, null)
+        )).sanitised(lsd, null)
         assertTrue(r.changes.isEmpty())
         val k = r.checks.single()
         assertEquals("LSD_ACCEL", k.setting)
@@ -83,10 +85,10 @@ class EngineerReportTest {
     fun `scan merges readings, unlocks parts and reports unreadable values`() {
         val result = SetupScan.Result(
             readings = listOf(
-                SetupScan.Reading("BODY_HEIGHT", "FRONT", 98.0),
-                SetupScan.Reading("NATURAL_FREQUENCY", "REAR", 2.604),
-                SetupScan.Reading("FINAL_GEAR", "FRONT", 4.1612),
-                SetupScan.Reading("NOT_A_SETTING", "NONE", 1.0),
+                SetupScan.Reading("BODY_HEIGHT", "FRONT", 98.0, "Body Height Adjustment"),
+                SetupScan.Reading("NATURAL_FREQUENCY", "REAR", 2.604, "Natural Frequency"),
+                SetupScan.Reading("FINAL_GEAR", "FRONT", 4.1612, "Final Gear"),
+                SetupScan.Reading("NOT_A_SETTING", "NONE", 1.0, "?"),
             ),
             unreadable = listOf(SetupScan.Unreadable("TOE_ANGLE", "REAR", "glare")),
         )
@@ -99,5 +101,78 @@ class EngineerReportTest {
         assertEquals(3, a.changed.size)
         assertEquals(listOf("Toe Angle · Rear — glare"), a.unreadableNotes)
         assertFalse(a.notSettingsScreen)
+    }
+
+    @Test
+    fun `scan refuses values whose label wasn't on screen`() {
+        val a = SetupScan.apply(SetupSheet(carOrdinal = 3), SetupScan.Result(readings = listOf(
+            SetupScan.Reading("TOP_SPEED", "NONE", 300.0, "Max Speed"),
+            SetupScan.Reading("GEAR_1", "NONE", 3.1, ""),
+        )))
+        assertTrue(a.changed.isEmpty())
+        assertEquals(SetupSheet.TransmissionKind.STOCK, a.sheet.parts.transmission)
+        assertEquals(2, a.unreadableNotes.size)
+    }
+
+    @Test
+    fun `rear-drive car takes no front LSD or torque split`() {
+        val rwd = SetupSheet(carOrdinal = 4, parts = SetupSheet.Parts(drivetrain = SetupSheet.Drivetrain.RWD))
+        val a = SetupScan.apply(rwd, SetupScan.Result(readings = listOf(
+            SetupScan.Reading("LSD_INITIAL", "FRONT", 5.0, "Initial Torque"),
+            SetupScan.Reading("LSD_INITIAL", "REAR", 8.0, "Initial Torque"),
+            SetupScan.Reading("TORQUE_DISTRIBUTION", "NONE", 0.0, "Front/Rear Torque Distribution"),
+        )))
+        assertEquals(setOf(Gt7Setting.LSD_INITIAL to Axle.REAR), a.changed)
+        assertEquals(null, a.sheet.valueOf(Gt7Setting.LSD_INITIAL, Axle.FRONT))
+        assertFalse(a.sheet.isAdjustable(Gt7Setting.LSD_INITIAL, Axle.FRONT))
+        assertFalse(a.sheet.isAdjustable(Gt7Setting.TORQUE_DISTRIBUTION))
+    }
+
+    @Test
+    fun `greyed-out downforce is recorded as fixed and never recommended`() {
+        val a = SetupScan.apply(SetupSheet(carOrdinal = 5), SetupScan.Result(
+            readings = listOf(SetupScan.Reading("BODY_HEIGHT", "FRONT", 100.0, "Body Height Adjustment")),
+            locked = listOf(SetupScan.Locked("DOWNFORCE", "FRONT", "Downforce"), SetupScan.Locked("DOWNFORCE", "REAR", "Downforce")),
+        ))
+        assertFalse(a.sheet.isAdjustable(Gt7Setting.DOWNFORCE))
+        assertTrue(a.unreadableNotes.any { it.startsWith("Fixed on this car") })
+        // Even if a part toggle says otherwise, the game's word wins.
+        val toggled = a.sheet.copy(parts = a.sheet.parts.copy(frontAero = true, rearWing = true))
+        assertFalse(toggled.isAdjustable(Gt7Setting.DOWNFORCE))
+        val r = EngineerReport(checks = listOf(com.gt7telemetry.engineer.SetupCheck("DOWNFORCE", "REAR", "RAISE")))
+            .sanitised(toggled, null)
+        assertTrue(r.checks.isEmpty())
+    }
+
+    @Test
+    fun `recommendation is clamped to this car's own range`() {
+        val a = SetupScan.apply(SetupSheet(carOrdinal = 6), SetupScan.Result(
+            readings = listOf(SetupScan.Reading("BODY_HEIGHT", "FRONT", 100.0, "Body Height Adjustment")),
+            ranges = listOf(SetupScan.RangeSeen("BODY_HEIGHT", "FRONT", 85.0, 125.0)),
+        ))
+        val r = EngineerReport(changes = listOf(
+            SetupChange(priority = 1, setting = "BODY_HEIGHT", axle = "FRONT", current = 100.0, recommended = 70.0),
+        )).sanitised(a.sheet, null)
+        assertEquals(85.0, r.changes.single().recommended, 0.0)
+    }
+
+    @Test
+    fun `drivetrain is classified only when one pattern dominates`() {
+        val p = com.gt7telemetry.car.SetupProbe
+        assertEquals(SetupSheet.Drivetrain.RWD, p.classifyDrivetrain(200, 2, 120))
+        assertEquals(SetupSheet.Drivetrain.FWD, p.classifyDrivetrain(200, 110, 3))
+        assertEquals(SetupSheet.Drivetrain.AWD, p.classifyDrivetrain(200, 90, 120))
+        assertEquals(SetupSheet.Drivetrain.UNKNOWN, p.classifyDrivetrain(30, 0, 30))
+        assertEquals(SetupSheet.Drivetrain.UNKNOWN, p.classifyDrivetrain(200, 20, 30))
+    }
+
+    @Test
+    fun `scan reads tyre compounds front and rear`() {
+        val a = SetupScan.apply(SetupSheet(carOrdinal = 7), SetupScan.Result(tyresFront = "RACING_MEDIUM", tyresRear = "RS"))
+        assertEquals(SetupSheet.TyreCompound.RACING_MEDIUM, a.sheet.tyres.front)
+        assertEquals(SetupSheet.TyreCompound.RACING_SOFT, a.sheet.tyres.rear)
+        assertEquals(2, a.tyresRead)
+        assertFalse(a.notSettingsScreen)
+        assertTrue(a.sheet.toBriefingText().contains("Racing: Medium"))
     }
 }

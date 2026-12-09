@@ -288,7 +288,12 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             }
             result.fold(
                 onSuccess = { r ->
-                    val applied = SetupScan.apply(draft, r)
+                    // The measured drivetrain decides which LSD axle can exist.
+                    val probe = SetupProbe.setup.value
+                    val base = if (draft.parts.drivetrain == SetupSheet.Drivetrain.UNKNOWN && probe != null &&
+                        probe.carOrdinal == draft.carOrdinal && probe.drivetrain != SetupSheet.Drivetrain.UNKNOWN
+                    ) draft.copy(parts = draft.parts.copy(drivetrain = probe.drivetrain)) else draft
+                    val applied = SetupScan.apply(base, r)
                     _scanState.value = if (applied.notSettingsScreen)
                         ScanState.Error("Those photos don't look like GT7's Car Settings screen.")
                     else ScanState.Idle
