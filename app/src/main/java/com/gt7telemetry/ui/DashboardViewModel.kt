@@ -316,8 +316,9 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     @Volatile var editorCarOrdinal: Int? = null
 
     fun saveSetupSheet(sheet: SetupSheet) {
-        val named = if (sheet.carName.isBlank())
-            sheet.copy(carName = CarCatalog.lookup(sheet.carOrdinal)?.name ?: "") else sheet
+        val named = (if (sheet.carName.isBlank())
+            sheet.copy(carName = CarCatalog.lookup(sheet.carOrdinal)?.name ?: "") else sheet)
+            .copy(updatedAtMs = System.currentTimeMillis())
         SetupSheetStore.save(named)
     }
 

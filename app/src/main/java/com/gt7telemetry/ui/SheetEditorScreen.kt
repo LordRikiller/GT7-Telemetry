@@ -3,6 +3,8 @@ package com.gt7telemetry.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,6 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
@@ -45,6 +48,7 @@ import com.gt7telemetry.setup.SetupScan
 import com.gt7telemetry.setup.gameSays
 import com.gt7telemetry.setup.isAdjustable
 import com.gt7telemetry.setup.rangeFor
+import com.gt7telemetry.setup.settingKey
 import com.gt7telemetry.setup.valueOf
 import com.gt7telemetry.setup.withValue
 import com.gt7telemetry.setup.SetupSheet
@@ -111,13 +115,23 @@ fun SheetEditorScreen(
         val d = draft
         // Fill the drivetrain from telemetry once it's been measured for this car.
         val probeNow = SetupProbe.setup.collectAsStateWithLifecycle().value
-        LaunchedEffect(probeNow?.drivetrain, d?.carOrdinal) {
-            val cur = draft ?: return@LaunchedEffect
-            val measured = probeNow?.takeIf { it.carOrdinal == cur.carOrdinal }?.drivetrain
-            if (cur.parts.drivetrain == SetupSheet.Drivetrain.UNKNOWN && measured != null &&
-                measured != SetupSheet.Drivetrain.UNKNOWN) {
-                draft = cur.copy(parts = cur.parts.copy(drivetrain = measured)); savedFlash = false; epoch++
+        LaunchedEffect(probeNow?.drivetrain, probeNow?.gearRatios, d?.carOrdinal) {
+            var cur = draft ?: return@LaunchedEffect
+            val probe = probeNow?.takeIf { it.carOrdinal == cur.carOrdinal } ?: return@LaunchedEffect
+            var changed = false
+            if (cur.parts.drivetrain == SetupSheet.Drivetrain.UNKNOWN && probe.drivetrain != SetupSheet.Drivetrain.UNKNOWN) {
+                cur = cur.copy(parts = cur.parts.copy(drivetrain = probe.drivetrain)); changed = true
             }
+            // GT7 broadcasts the fitted gear ratios exactly — no photo needed. (The Final
+            // Gear is only estimated from rpm vs wheel speed, so it still comes from a scan.)
+            val fitted = probe.gearRatios.map { r -> r.takeIf { it > 0.05 }?.let { Math.round(it * 1000.0) / 1000.0 } }
+            if (fitted.any { it != null } && cur.isAdjustable(Gt7Setting.GEAR_1)) {
+                val gears = List(8) { fitted.getOrNull(it) }
+                if (gears != cur.transmission.gears) {
+                    cur = cur.copy(transmission = cur.transmission.copy(gears = gears)); changed = true
+                }
+            }
+            if (changed) { draft = cur; savedFlash = false; epoch++ }
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
 
@@ -190,7 +204,7 @@ fun SheetEditorScreen(
                         d.parts.suspension.ordinal) { i ->
                         update(d.copy(parts = d.parts.copy(suspension = SetupSheet.SuspensionKind.entries[i])))
                     }
-                    FixedNote(d, Gt7Section.SUSPENSION)
+                    FixedNote(d, Gt7Section.SUSPENSION, ::update)
                     listOf(Gt7Setting.BODY_HEIGHT, Gt7Setting.ANTI_ROLL_BAR, Gt7Setting.DAMPING_COMPRESSION,
                         Gt7Setting.DAMPING_EXPANSION, Gt7Setting.NATURAL_FREQUENCY, Gt7Setting.NEGATIVE_CAMBER,
                         Gt7Setting.TOE_ANGLE).forEach { row(it)() }
@@ -214,7 +228,7 @@ fun SheetEditorScreen(
                         d.parts.differential.ordinal) { i ->
                         update(d.copy(parts = d.parts.copy(differential = SetupSheet.DiffKind.entries[i])))
                     }
-                    FixedNote(d, Gt7Section.DIFFERENTIAL)
+                    FixedNote(d, Gt7Section.DIFFERENTIAL, ::update)
                     // A two-wheel-drive car only has the driven axle's LSD (GT7 greys the other out).
                     listOf(Gt7Setting.LSD_INITIAL, Gt7Setting.LSD_ACCEL, Gt7Setting.LSD_BRAKING,
                         Gt7Setting.TORQUE_DISTRIBUTION).forEach { row(it)() }
@@ -231,7 +245,7 @@ fun SheetEditorScreen(
                             update(d.copy(parts = d.parts.copy(rearWing = it)))
                         }
                     }
-                    FixedNote(d, Gt7Section.AERODYNAMICS)
+                    FixedNote(d, Gt7Section.AERODYNAMICS, ::update)
                     row(Gt7Setting.DOWNFORCE)()
                 }
 
@@ -247,7 +261,7 @@ fun SheetEditorScreen(
                     ToggleRow("Ballast fitted", d.parts.ballastFitted) {
                         update(d.copy(parts = d.parts.copy(ballastFitted = it)))
                     }
-                    FixedNote(d, Gt7Section.ECU); FixedNote(d, Gt7Section.PERFORMANCE)
+                    FixedNote(d, Gt7Section.ECU, ::update); FixedNote(d, Gt7Section.PERFORMANCE, ::update)
                     listOf(Gt7Setting.ECU_OUTPUT, Gt7Setting.BALLAST, Gt7Setting.BALLAST_POSITION,
                         Gt7Setting.POWER_RESTRICTOR).forEach { row(it)() }
                 }
@@ -258,26 +272,11 @@ fun SheetEditorScreen(
                         d.parts.transmission.ordinal) { i ->
                         update(d.copy(parts = d.parts.copy(transmission = SetupSheet.TransmissionKind.entries[i])))
                     }
-                    FixedNote(d, Gt7Section.TRANSMISSION)
-                    if (d.isAdjustable(Gt7Setting.FINAL_GEAR)) {
-                        val probe = SetupProbe.setup.collectAsStateWithLifecycle().value
-                        if (probe != null && probe.carOrdinal == d.carOrdinal &&
-                            probe.gearRatios.any { it > 0.05 }
-                        ) {
-                            Pill("PREFILL GEAR RATIOS FROM TELEMETRY", accent = true) {
-                                // Gear ratios are broadcast exactly; the Final Gear is only
-                                // an estimate from rpm vs wheel speed, so it isn't copied —
-                                // the engineer would otherwise treat a guess as the real value.
-                                update(d.copy(transmission = d.transmission.copy(
-                                    gears = List(8) { i ->
-                                        probe.gearRatios.getOrNull(i)?.takeIf { it > 0.05 }
-                                            ?.let { Math.round(it * 1000.0) / 1000.0 }
-                                    },
-                                )))
-                                epoch++
-                            }
-                            Spacer(Modifier.height(6.dp))
-                        }
+                    FixedNote(d, Gt7Section.TRANSMISSION, ::update)
+                    if (d.isAdjustable(Gt7Setting.GEAR_1)) {
+                        Text("Gear ratios fill in by themselves from telemetry once you've driven this car — no photo needed. " +
+                            "The Final Gear needs a photo of the Transmission page.",
+                            color = Palette.InkDim, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(vertical = 4.dp))
                     }
                     row(Gt7Setting.TOP_SPEED)()
                     // Gears two per row, then the Final Gear — GT7's order.
@@ -291,12 +290,15 @@ fun SheetEditorScreen(
                     ToggleRow("Brake balance controller fitted", d.parts.brakeBalanceController) {
                         update(d.copy(parts = d.parts.copy(brakeBalanceController = it)))
                     }
-                    FixedNote(d, Gt7Section.BRAKES)
+                    FixedNote(d, Gt7Section.BRAKES, ::update)
                     row(Gt7Setting.BRAKE_BALANCE)()
                 }
 
                 // ---- Driving assists ---------------------------------------
                 SheetCard("DRIVING ASSISTS") {
+                    Text("Set in GT7's driving options (quick menu), not on the settings sheet, so the scan can't read it. " +
+                        "New cars start with the level you used last.",
+                        color = Palette.InkDim, fontSize = 12.sp, lineHeight = 17.sp)
                     row(Gt7Setting.TRACTION_CONTROL)()
                 }
 
@@ -381,11 +383,60 @@ private fun GameRow(s: Gt7Setting, d: SetupSheet, epoch: Int, update: (SetupShee
     fun fieldLabel(a: Axle) = when (a) { Axle.FRONT -> "F"; Axle.REAR -> "R"; Axle.NONE -> shortLabel(s) }
     val first = axles[0]
     val second = axles.getOrNull(1)
+    // A photo can't show that a value is locked when GT7 draws it like any other
+    // (e.g. Downforce on a car without aero parts) — let the driver say so once.
+    Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Spacer(Modifier.weight(1f))
+        Text("Fixed on this car?", color = Palette.InkMute, fontSize = 11.sp,
+            modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable {
+                update(d.copy(availability = d.availability + axles.associate { settingKey(s, it) to false }))
+            }.padding(horizontal = 6.dp, vertical = 4.dp))
+    }
+    // Small fixed scales (Traction Control 0–5, Anti-Roll Bar 1–10, Brake Balance −5…+5)
+    // are picked, not typed — only the levels GT7 offers can be chosen.
+    if (s in DISCRETE) {
+        Text(label, color = Palette.InkDim, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+        axles.forEach { ax ->
+            val r = d.rangeFor(s, ax)
+            val lo = (r?.min ?: s.min).toInt(); val hi = (r?.max ?: s.max).toInt()
+            StepChips(if (ax == Axle.NONE) null else fieldLabel(ax), (lo..hi).toList(),
+                d.valueOf(s, ax)?.toInt(), format = { v -> if (s == Gt7Setting.TRACTION_CONTROL && v == 0) "Off" else v.toString() }) { v ->
+                update(d.typed(s, ax, v?.toDouble()))
+            }
+        }
+        return
+    }
+    val lo = { ax: Axle -> d.rangeFor(s, ax)?.min ?: s.min }
+    val hi = { ax: Axle -> d.rangeFor(s, ax)?.max ?: s.max }
     FRRow(label, epoch, d.valueOf(s, first), second?.let { d.valueOf(s, it) },
-        labels = fieldLabel(first) to (second?.let { fieldLabel(it) } ?: "")) { a, b ->
+        labels = fieldLabel(first) to (second?.let { fieldLabel(it) } ?: ""),
+        validA = { it in lo(first)..hi(first) },
+        validB = { v -> second == null || v in lo(second)..hi(second) }) { a, b ->
         var n = d.typed(s, first, a)
         if (second != null) n = n.typed(s, second, b)
         update(n)
+    }
+}
+
+private val DISCRETE = setOf(Gt7Setting.TRACTION_CONTROL, Gt7Setting.ANTI_ROLL_BAR, Gt7Setting.BRAKE_BALANCE)
+
+/** A row of level chips; tapping the selected one clears it. */
+@Composable
+private fun StepChips(axleLabel: String?, values: List<Int>, selected: Int?, format: (Int) -> String, onPick: (Int?) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (axleLabel != null) Text(axleLabel, color = Palette.InkMute, fontSize = 11.sp, modifier = Modifier.width(18.dp))
+        values.forEach { v ->
+            val isSel = v == selected
+            Box(
+                Modifier.weight(1f).padding(horizontal = 1.5.dp).heightIn(min = 36.dp)
+                    .background(if (isSel) Palette.Amber.copy(alpha = 0.22f) else Palette.Carbon2, RoundedCornerShape(6.dp))
+                    .clickable { onPick(if (isSel) null else v) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(format(v), color = if (isSel) Palette.Amber else Palette.Ink, fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+        }
     }
 }
 
@@ -403,12 +454,22 @@ private fun GearPair(a: Gt7Setting, b: Gt7Setting, d: SetupSheet, epoch: Int, up
 
 /** "Fixed on this car" — settings GT7 showed greyed out, so they're hidden. */
 @Composable
-private fun FixedNote(d: SetupSheet, section: Gt7Section) {
+private fun FixedNote(d: SetupSheet, section: Gt7Section, update: ((SetupSheet) -> Unit)? = null) {
     val fixed = Gt7Setting.entries.filter { it.section == section }
-        .flatMap { s -> s.axles.filter { d.gameSays(s, it) == false }.map { s.label(it) } }
+        .flatMap { s -> s.axles.filter { d.gameSays(s, it) == false }.map { a ->
+            s.label(a) + (d.valueOf(s, a)?.let { v -> " ${s.formatWithUnit(v)}" } ?: "")
+        } }
     if (fixed.isEmpty()) return
-    Text("Fixed on this car (from its GT7 settings screen): ${fixed.joinToString(", ")}",
-        color = Palette.InkDim, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.padding(vertical = 4.dp))
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Fixed on this car: ${fixed.joinToString(", ")}",
+            color = Palette.InkDim, fontSize = 12.sp, lineHeight = 17.sp, modifier = Modifier.weight(1f))
+        if (update != null) Text("UNDO", color = Palette.Amber, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable {
+                val keys = Gt7Setting.entries.filter { it.section == section }
+                    .flatMap { st -> st.axles.map { settingKey(st, it) } }.toSet()
+                update(d.copy(availability = d.availability.filterKeys { it !in keys }))
+            }.padding(horizontal = 8.dp, vertical = 6.dp))
+    }
 }
 
 private fun ordinal(n: Int): String = n.toString() + when {
@@ -490,7 +551,10 @@ private fun ScanCard(
             Text("Read ${a.changed.size} value${if (a.changed.size == 1) "" else "s"}$tyreText — check them below, then SAVE.",
                 color = Palette.Good, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             a.unreadableNotes.forEach {
-                Text("Couldn't read: $it", color = Palette.Amber, fontSize = 12.sp, lineHeight = 17.sp)
+                val plain = it.startsWith("Fixed on this car") || it.contains("— ignored")
+                Text(if (plain) it else "Couldn't read: $it",
+                    color = if (it.startsWith("Fixed on this car")) Palette.InkDim else Palette.Amber,
+                    fontSize = 12.sp, lineHeight = 17.sp)
             }
         }
     }
@@ -504,7 +568,12 @@ private fun loadDraft(
     if (ordinal == null) return null
     sheets[ordinal]?.let { return it }
     val name = CarCatalog.lookup(ordinal)?.name ?: ""
-    return SetupSheet(carOrdinal = ordinal, carName = name)
+    // Traction Control is a driving option, not a car setting, and drivers keep it
+    // the same across cars — start a new sheet with the level used most recently.
+    val lastTc = sheets.values.filter { it.assists.tractionControl != null }
+        .maxByOrNull { it.updatedAtMs }?.assists?.tractionControl
+    return SetupSheet(carOrdinal = ordinal, carName = name,
+        assists = SetupSheet.Assists(tractionControl = lastTc))
 }
 
 // ---------------------------------------------------------------------------
@@ -555,6 +624,8 @@ private fun FRRow(
     front: Double?,
     rear: Double?,
     labels: Pair<String, String> = "F" to "R",
+    validA: (Double) -> Boolean = { true },
+    validB: (Double) -> Boolean = { true },
     onChange: (Double?, Double?) -> Unit,
 ) {
     var fVal by remember(epoch) { mutableStateOf(front) }
@@ -563,10 +634,10 @@ private fun FRRow(
         Text(label, color = Palette.InkDim, fontSize = 11.sp)
         Spacer(Modifier.height(3.dp))
         Row {
-            NumField(labels.first, epoch, front, Modifier.weight(1f)) { fVal = it; onChange(fVal, rVal) }
+            NumField(labels.first, epoch, front, Modifier.weight(1f), validA) { fVal = it; onChange(fVal, rVal) }
             Spacer(Modifier.width(8.dp))
             if (labels.second.isNotEmpty())
-                NumField(labels.second, epoch, rear, Modifier.weight(1f)) { rVal = it; onChange(fVal, rVal) }
+                NumField(labels.second, epoch, rear, Modifier.weight(1f), validB) { rVal = it; onChange(fVal, rVal) }
             else Spacer(Modifier.weight(1f))
         }
     }
@@ -590,6 +661,7 @@ private fun NumField(
     epoch: Int,
     initial: Double?,
     modifier: Modifier,
+    valid: (Double) -> Boolean = { true },
     onValue: (Double?) -> Unit,
 ) {
     var text by remember(epoch) {
@@ -597,12 +669,20 @@ private fun NumField(
             if (it % 1.0 == 0.0) it.toLong().toString() else String.format(Locale.US, "%s", it)
         } ?: "")
     }
+    val parsed = text.trim().toDoubleOrNull()
+    // Out-of-range values are shown in red and never stored — only values GT7 allows.
+    val bad = parsed != null && !valid(parsed)
     OutlinedTextField(
         value = text,
-        onValueChange = { text = it; onValue(it.trim().toDoubleOrNull()) },
+        onValueChange = { t ->
+            text = t
+            val v = t.trim().toDoubleOrNull()
+            onValue(if (v != null && valid(v)) v else null)
+        },
         modifier = modifier,
         singleLine = true,
-        label = { Text(label, fontSize = 10.sp) },
+        isError = bad,
+        label = { Text(if (bad) "$label · out of range" else label, fontSize = 10.sp) },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
     )
 }

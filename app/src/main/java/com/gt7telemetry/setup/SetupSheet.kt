@@ -219,7 +219,9 @@ data class SetupSheet(
             appendLine("Adjustable on this car but current value NOT known: " +
                 unknown.joinToString(", ") { "${it.name} \"${it.gt7Name}\"" })
         }
-        val fixed = Gt7Setting.entries.flatMap { st -> st.axles.filter { gameSays(st, it) == false }.map { st.label(it) } }
+        val fixed = Gt7Setting.entries.flatMap { st -> st.axles.filter { gameSays(st, it) == false }.map { a ->
+            st.label(a) + (valueOf(st, a)?.let { v -> " = ${st.formatWithUnit(v)}" } ?: "")
+        } }
         if (fixed.isNotEmpty()) appendLine("Fixed on this car (greyed out on its GT7 settings screen — never recommend): " +
             fixed.joinToString(", "))
         val locked = Gt7Setting.entries.filter { !isAdjustable(it) && it.axles.none { a -> gameSays(it, a) == false } }
